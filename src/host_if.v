@@ -25,7 +25,7 @@ module host_if (
 
     output reg         run,
     output reg         prog_we,
-    output reg  [5:0]  prog_addr,
+    output reg  [6:0]  prog_addr,
     output reg  [15:0] prog_data,
     output reg         tx_wr,
     output reg  [7:0]  tx_wdata,
@@ -41,7 +41,7 @@ module host_if (
   reg [2:0] state;
   reg [2:0] bitcnt;
   reg [7:0] rx_sr, tx_sr, hi_r;
-  reg [5:0] addr_r;
+  reg [6:0] addr_r;
   reg       sdi_m, sdi_s, sck_m, sck_s, sck_d, cs_m, cs_s;
   reg       skip_fall;  // the SCK fall that ends a command byte must not shift out the freshly loaded byte
 
@@ -74,8 +74,8 @@ module host_if (
       rx_sr     <= 8'd0;
       tx_sr     <= 8'd0;
       hi_r      <= 8'd0;
-      addr_r    <= 6'd0;
-      prog_addr <= 6'd0;
+      addr_r    <= 7'd0;
+      prog_addr <= 7'd0;
       prog_data <= 16'd0;
       tx_wdata  <= 8'd0;
       skip_fall <= 1'b0;
@@ -114,7 +114,7 @@ module host_if (
               endcase
             end
             S_ADDR: begin
-              addr_r <= byte_in[5:0];
+              addr_r <= byte_in[6:0];
               state  <= S_HI;
             end
             S_HI: begin

@@ -13,6 +13,8 @@ $tests = @(
   @('tb_core_spi',  "$core spi_slave_model.sv tb_core_spi.sv"),
   @('tb_core_jpin', "$core tb_core_jpin.sv"),
   @('tb_core_i2c',  "$core i2c_slave_model.sv tb_core_i2c.sv"),
+  @('tb_core_crc',  "$core tb_core_crc.sv"),
+  @('tb_core_jmp',  "$core tb_core_jmp.sv"),
   @('tb_top',       "$top i2c_slave_model.sv uart_rx.sv tb_top.sv")
 )
 $failed = 0
