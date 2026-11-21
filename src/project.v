@@ -21,7 +21,7 @@ module tt_um_sreeharshams_protocol_emulator (
     input  wire       rst_n     // reset_n - low to reset
 );
   wire        run, prog_we, tx_wr, rx_rd;
-  wire [5:0]  prog_addr;
+  wire [6:0]  prog_addr;
   wire [15:0] prog_data;
   wire [7:0]  tx_wdata, rx_rdata;
   wire        tx_full, rx_empty, halted, sdo;

@@ -3,7 +3,7 @@ project:
   title:        "Programmable protocol emulator"      # Project title
   author:       "SreeHarshaMS"      # Your name
   discord:      ""      # Your discord username, for communication and automatically assigning you a Tapeout role (optional)
-  description:  "Tiny programmable pin-I/O core that runs UART, SPI and I2C as firmware, loaded over an SPI host port"      # One line description of what your project does
+  description:  "Programmable pin-I/O core with a CRC unit that runs UART, SPI, I2C and more as firmware, loaded over SPI"      # One line description of what your project does
   language:     "Verilog" # other examples include SystemVerilog, Amaranth, VHDL, etc
   clock_hz:     10000000       # Clock frequency in Hz (or 0 if not applicable)
 

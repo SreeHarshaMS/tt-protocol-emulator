@@ -5,7 +5,7 @@ module tb_core_spi;
 
   logic        clk = 0, rst_n = 0, run = 0;
   logic        prog_we = 0;
-  logic [5:0]  prog_addr = 0;
+  logic [6:0]  prog_addr = 0;
   logic [15:0] prog_data = 0;
   logic        tx_wr = 0;
   logic [7:0]  tx_wdata = 0;
@@ -86,7 +86,7 @@ module tb_core_spi;
     repeat (2) @(posedge clk);
     for (int i = 0; i < 64; i++) begin
       @(posedge clk);
-      prog_we <= 1'b1; prog_addr <= i[5:0]; prog_data <= prog[i];
+      prog_we <= 1'b1; prog_addr <= i[6:0]; prog_data <= prog[i];
     end
     @(posedge clk);
     prog_we <= 1'b0;

@@ -3,10 +3,12 @@
 A tiny processor whose only job is moving bits on eight pins with cycle-exact timing. Protocols such as
 UART, SPI and I2C are firmware, so new protocols can be added after fabrication.
 
-- 64 x 16-bit program memory, written through the host port.
-- 15 instructions: `SET`, `OE`, `WAIT n`, `LOADX`, `DJNZ`, `JMP`, `JPIN` (branch on a pin, used for clock
-  stretching), `OUT` / `OUTD` (push-pull / open-drain bit out), `IN`, `OUTX`, `PULL`, `PUSH`, `HALT`, `NOP`.
-  Every instruction is one cycle except `WAIT n` (n+1) and a blocked `PULL` / `PUSH`.
+- 128 x 16-bit program memory, written through the host port.
+- 16 instructions: `SET`, `OE`, `WAIT n`, `LOADX`/`LOADY`, `DJNZ`, `JMP` (always, X==Y, X!=Y, X==0, X!=0), `JPIN` (branch on a pin, used for clock
+  stretching), `OUT` / `OUTD` (push-pull / open-drain bit out), `IN`, `OUTX`, `CRC`, `PULL`, `PUSH`, `HALT`, `NOP`.
+- A CRC unit (any polynomial up to 16 bits: CRC-5 USB, CRC-8 SMBus, CRC-15 CAN, CRC-16 CCITT) fed by
+  `OUT` / `IN` at no extra cycles.
+- Every instruction is one cycle except `WAIT n` (n+1) and a blocked `PULL` / `PUSH`.
 - Two 4-byte FIFOs connect the firmware with the host.
 - The eight emulator pins are `uio[7:0]`, each with its own output enable, so open-drain buses like I2C work.
 
