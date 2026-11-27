@@ -1,7 +1,7 @@
 `timescale 1ns/1ps
 // Instruction set of the protocol-emulator core, plus encoder functions used as a tiny assembler.
 // 16-bit instructions: [15:12] opcode, the rest depends on the opcode (see src/emu_core.v for the table).
-//   SET pin,val | OE pin,en | WAIT n | LOADX v | LOADY v | DJNZ a | JMP a | JMPC cond,a | JPIN pin,pol,a
+//   SET pin,val | OE pin,en | WAIT n | LOADX v | LOADY v | DJNZ a | DJNZY a | JMP a | JMPC cond,a | JPIN pin,pol,a
 //   OUT / OUTD / IN pin,msb[,crc] | OUTX | CRC sub,v | PULL | PUSH | HALT | NOP
 // Program addresses are 7 bits (128 words). Every instruction takes 1 cycle except WAIT (n+1) and a
 // blocking PULL/PUSH.
@@ -29,6 +29,8 @@ package emu_isa_pkg;
   localparam logic [2:0] J_XNEY   = 3'd2;
   localparam logic [2:0] J_XZ     = 3'd3;
   localparam logic [2:0] J_XNZ    = 3'd4;
+  localparam logic [2:0] J_OSR7   = 3'd5;  // OSR[7] == 1 (next MSB-first OUT bit)
+  localparam logic [2:0] J_OSR0   = 3'd6;  // OSR[0] == 1 (next LSB-first OUT bit)
 
   // CRC sub-operations
   localparam logic [3:0] CRC_LO     = 4'd0;  // crc[7:0]   = v
@@ -61,6 +63,9 @@ package emu_isa_pkg;
   endfunction
   function automatic logic [15:0] i_djnz(input logic [6:0] addr);
     return {OP_DJNZ, 5'd0, addr};
+  endfunction
+  function automatic logic [15:0] i_djnzy(input logic [6:0] addr);
+    return {OP_DJNZ, 3'd0, 1'b1, 1'b0, addr};
   endfunction
   function automatic logic [15:0] i_jmp(input logic [6:0] addr);
     return {OP_JMP, 5'd0, addr};

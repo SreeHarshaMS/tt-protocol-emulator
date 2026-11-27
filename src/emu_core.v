@@ -15,8 +15,9 @@
 //   OE    pin,en      [3] en,  [2:0] pin              output enable of a pin
 //   WAIT  n           [11:0] n                        stall n extra cycles (instruction takes n+1 cycles)
 //   LOADX v / LOADY v [8] 0 = X, 1 = Y, [7:0] v
-//   DJNZ  addr        [6:0] addr                      if X != 0 then X--, jump
-//   JMP   cond,addr   [10:8] cond, [6:0] addr         cond: 0 always, 1 X==Y, 2 X!=Y, 3 X==0, 4 X!=0
+//   DJNZ  [Y,]addr    [8] 0 = X, 1 = Y, [6:0] addr    if the counter != 0 then counter--, jump
+//   JMP   cond,addr   [10:8] cond, [6:0] addr         cond: 0 always, 1 X==Y, 2 X!=Y, 3 X==0, 4 X!=0,
+//                                                     5 OSR[7]==1, 6 OSR[0]==1 (next bit OUT will send)
 //   JPIN  pin,pol,a   [10] pol, [9:7] pin, [6:0] addr jump if the synchronised input pin == pol
 //   OUT   pin,msb,crc [4] crc, [3] msb, [2:0] pin     pin = OSR bit, shift OSR (msb = 0: LSB first)
 //   OUTD  pin,msb,crc [4] crc, [3] msb, [2:0] pin     open drain: pin_oe = ~OSR bit, shift OSR
@@ -111,6 +112,8 @@ module emu_core #(
   wire [15:0] crc_next    = ({crc[14:0], 1'b0} ^ (crc_fb ? poly : 16'h0000)) & crc_mask;
   wire [15:0] crc_aligned = crc << (4'd15 - crc_w);
 
+  wire [7:0]  cnt         = ysel ? y : x;  // DJNZ counter
+
   reg jump_taken;
   always @(*) begin
     case (cond)
@@ -119,6 +122,8 @@ module emu_core #(
       3'd2:    jump_taken = (x != y);
       3'd3:    jump_taken = (x == 8'd0);
       3'd4:    jump_taken = (x != 8'd0);
+      3'd5:    jump_taken = osr[7];
+      3'd6:    jump_taken = osr[0];
       default: jump_taken = 1'b0;
     endcase
   end
@@ -189,8 +194,9 @@ module emu_core #(
             pc <= pc + 7'd1;
           end
           OP_DJNZ: begin
-            if (x != 8'd0) begin
-              x  <= x - 8'd1;
+            if (cnt != 8'd0) begin
+              if (ysel) y <= y - 8'd1;
+              else      x <= x - 8'd1;
               pc <= addr;
             end else begin
               pc <= pc + 7'd1;
