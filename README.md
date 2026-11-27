@@ -1,8 +1,8 @@
 # Programmable protocol emulator
 
 A small programmable pin-I/O core for the Jane Street open-source ASIC competition (IHP 130nm CMOS5L via
-Tiny Tapeout, up to 6x4 tiles, deadline 18 Jan 2027). Protocols are firmware, not fixed logic: UART, SPI
-and I2C run on the same core and the same pins, and new ones can be loaded after fabrication.
+Tiny Tapeout, up to 6x4 tiles, deadline 18 Jan 2027). Protocols are firmware, not fixed logic: UART (TX and RX), SPI,
+I2C, JTAG, SWD and CAN run on the same core and the same pins, and new ones can be loaded after fabrication.
 
 This folder is laid out as a Tiny Tapeout CMOS5L project (`src/`, `test/`, `docs/`, `info.yaml`,
 `.github/workflows/` from the template), plus a `dv/` folder with the full verification environment.
@@ -24,8 +24,8 @@ This folder is laid out as a Tiny Tapeout CMOS5L project (`src/`, `test/`, `docs
 |---|---|
 | `SET pin,val` / `OE pin,en` | drive the output register / output enable of a pin |
 | `WAIT n` | stall n extra cycles (the instruction takes n+1 cycles) |
-| `LOADX v` / `LOADY v`, `DJNZ a` | loop counter / compare register, loop |
-| `JMP cond,a` | jump always, or if X==Y, X!=Y, X==0, X!=0 |
+| `LOADX v` / `LOADY v`, `DJNZ [Y,]a` | load X / Y; decrement X (or Y) and jump while it is not 0 |
+| `JMP cond,a` | jump always, or if X==Y, X!=Y, X==0, X!=0, OSR[7]==1, OSR[0]==1 (branch on the next bit to send) |
 | `JPIN pin,pol,a` | jump if the synchronised input pin equals `pol`; used for clock stretching |
 | `OUT pin,msb[,crc]` / `OUTD pin,msb[,crc]` | push-pull / open-drain output of one OSR bit, then shift OSR; optionally feed the bit into the CRC |
 | `IN pin,msb[,crc]` | shift a pin into ISR; optionally feed the bit into the CRC |
@@ -37,8 +37,20 @@ This folder is laid out as a Tiny Tapeout CMOS5L project (`src/`, `test/`, `docs
 Every instruction takes one cycle except `WAIT` (n+1) and a blocked `PULL`/`PUSH`, so protocol timing is
 cycle-exact. Program addresses are 7 bits (128 words). The CRC unit is MSB-first and handles any
 polynomial up to 16 bits (CRC-5 USB, CRC-8 SMBus PEC, CRC-15 CAN, CRC-16 CCITT, ...), one bit per
-`OUT`/`IN` at no extra cycles. Encoders: `dv/emu_isa_pkg.sv`. Firmware: `dv/emu_fw_pkg.sv` (UART TX 12
-words, I2C master 63 words) and SPI mode 0 in `dv/tb_core_spi.sv` (19 words).
+`OUT`/`IN` at no extra cycles. Encoders: `dv/emu_isa_pkg.sv`. Firmware: `dv/emu_fw_pkg.sv` and SPI mode 0 in
+`dv/tb_core_spi.sv` (19 words):
+
+| Firmware | Words | Pins | Host protocol |
+|---|---|---|---|
+| `fw_uart_tx` | 12 | 0 TX | push a byte, it is sent 8N1 |
+| `fw_uart_rx` | 11 | 1 RX | each good frame is pushed to the RX FIFO; bad stop bit = dropped |
+| `fw_i2c` | 63 | 0 SCL, 1 SDA | `0` START, `1 d` WRITE (returns ACK), `2 f` READ (f = ACK/NACK), `3` STOP |
+| `fw_jtag` | 46 | 0 TCK, 1 TMS, 2 TDI, 3 TDO | `0 n-1 bits` TMS, `1 n-1 d` SHIFT, `2 n-1 d` SHIFT + exit; shifts return TDO |
+| `fw_swd` | 28 | 0 SWCLK, 1 SWDIO | `0 n-1 d` WRITE, `1 n-1` READ (returns the bits; also used for turnarounds) |
+| `fw_can` | 54 | 0 TX, 1 RX | raw frame bits as `c+2 d` chunks, then `1 2 0`; the core adds stuff bits, CRC-15, ACK/EOF and returns the ACK-slot level |
+
+The CAN firmware is cycle-balanced: every path between two bit edges, including stuff bits and FIFO
+refills, takes exactly one bit time (the test fails on a single clock of error).
 
 ## Host interface (SPI slave, mode 0, SCK at most clk/4)
 
@@ -72,6 +84,10 @@ Outputs: `uo[0]` SDO, `uo[1]` halted, `uo[2]` rx_empty, `uo[3]` tx_full, `uo[4]`
 | `tb_core_uart`, `tb_core_spi`, `tb_core_i2c`, `tb_core_jpin` | each protocol as firmware on the core |
 | `tb_core_crc` | the CRC unit against a reference model: CRC-8/SMBUS, CRC-15/CAN, CRC-16/CCITT-FALSE (matching the standard "123456789" check values F4, 059E, 29B1), CRC-5, random data, and CRC-to-OSR through a pin loopback |
 | `tb_core_jmp` | every jump condition, LOADY, DJNZ, and code running in the upper half of the 128-word memory |
+| `tb_core_uart_rx` | UART RX driven asynchronously: nominal, +3 % and -3 % baud, back-to-back frames, a framing error that must be dropped |
+| `tb_core_jtag` | against an IEEE 1149.1 TAP model: TMS reset, 32-bit IDCODE, IR capture, USER register write/read-back (random), BYPASS |
+| `tb_core_swd` | against an SWD debug-port model: line reset, DPIDR, CTRL/STAT power-up handshake, SELECT random write/read, parity, AP FAULT |
+| `tb_core_can` | against a CAN bus model: 30 frames (stuffing worst cases, random ID/DLC/data, one unacknowledged), de-stuffing, CRC-15, ACK slot, EOF, and every TX edge exactly on the bit grid |
 | `tb_top` | end to end through the host SPI port: I2C (write, repeated START, read ACK/NACK, wrong address), 16 random I2C writes, UART firmware swap, 32 random UART bytes, and 7 concurrent assertions on the core and host port every cycle |
 | `tb_icarus` | the RTL compiled as plain Verilog-2005 in Icarus (the CI simulator): status byte, a small program, the UART firmware |
 
@@ -92,12 +108,12 @@ on first run). It uses Yosys's built-in Verilog reader, like the Tiny Tapeout fl
 
 | Metric | Value |
 |---|---|
-| Cells | 9,604 |
-| Cell area | 191,513 um^2, about 21% of the 6x4 area (1,289 x 711 um) |
+| Cells | 9,625 |
+| Cell area | 191,069 um^2, about 21% of the 6x4 area (1,289 x 711 um) |
 | Flip-flops | 2,341 (60% of the area; 2,048 of them are the program memory) |
 
-The previous 64-word version (4,992 cells) passed the full GitHub flow: `gds` (place-and-route and timing
-at 10 MHz), `precheck`, `gl_test` and `test`. Its 3D layout: https://sreeharshams.github.io/tt-protocol-emulator
+The 64-word v1 and the 128-word v2 with the CRC unit both passed the full GitHub flow: `gds` (place-and-route
+and timing at 10 MHz), `precheck`, `gl_test` and `test`. Its 3D layout: https://sreeharshams.github.io/tt-protocol-emulator
 
 ## What is still needed before submission
 

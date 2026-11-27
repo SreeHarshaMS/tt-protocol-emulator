@@ -4,7 +4,8 @@
 # Usage (from this folder):  powershell -ExecutionPolicy Bypass -File .\run_all.ps1
 $rtl  = '..\src\sync_fifo.v ..\src\emu_core.v'
 $core = "emu_isa_pkg.sv $rtl"
-$top  = "emu_isa_pkg.sv emu_fw_pkg.sv $rtl ..\src\host_if.v ..\src\project.v"
+$fw   = "emu_isa_pkg.sv emu_fw_pkg.sv $rtl"
+$top  ="emu_isa_pkg.sv emu_fw_pkg.sv $rtl ..\src\host_if.v ..\src\project.v"
 $tests = @(
   @('tb_uart',      'uart_tx.sv uart_rx.sv tb_uart.sv'),
   @('tb_spi',       'spi_master.sv spi_slave_model.sv tb_spi.sv'),
@@ -15,6 +16,10 @@ $tests = @(
   @('tb_core_i2c',  "$core i2c_slave_model.sv tb_core_i2c.sv"),
   @('tb_core_crc',  "$core tb_core_crc.sv"),
   @('tb_core_jmp',  "$core tb_core_jmp.sv"),
+  @('tb_core_uart_rx', "$fw tb_core_uart_rx.sv"),
+  @('tb_core_jtag', "$fw jtag_tap_model.sv tb_core_jtag.sv"),
+  @('tb_core_swd',  "$fw swd_target_model.sv tb_core_swd.sv"),
+  @('tb_core_can',  "$fw can_bus_model.sv tb_core_can.sv"),
   @('tb_top',       "$top i2c_slave_model.sv uart_rx.sv tb_top.sv")
 )
 $failed = 0
