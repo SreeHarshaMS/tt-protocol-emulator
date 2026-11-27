@@ -71,9 +71,9 @@ Outputs: `uo[0]` SDO, `uo[1]` halted, `uo[2]` rx_empty, `uo[3]` tx_full, `uo[4]`
 | Folder | Contents |
 |---|---|
 | `src/` | synthesizable RTL, plain Verilog-2005: `project.v` (top), `host_if.v`, `emu_core.v`, `sync_fifo.v` |
-| `test/` | Tiny Tapeout CI test (cocotb + Icarus): `tb.v`, `test.py`, `Makefile`, `requirements.txt` |
+| `test/` | Tiny Tapeout CI tests (cocotb + Icarus, RTL and routed gate-level netlist): `tb.v`, `test.py`, `fw/*.hex`, `Makefile`, `requirements.txt` |
 | `docs/info.md` | datasheet page for Tiny Tapeout |
-| `dv/` | verification: SystemVerilog testbenches, slave models, ISA and firmware packages, fixed-function reference blocks (`uart_tx/rx`, `spi_master`, `i2c_master`), `tb_icarus.v`, `run_all.ps1`, `sim.bat`, `synth_ihp.sh` |
+| `dv/` | verification: SystemVerilog testbenches, slave models, ISA and firmware packages, fixed-function reference blocks (`uart_tx/rx`, `spi_master`, `i2c_master`), `tb_icarus.v`, `run_all.ps1`, `sim.bat`, `synth_ihp.sh`, `synth_gl.sh`, `gen_fw_hex.sv` |
 | `.github/workflows/` | `gds.yaml` and `test.yaml`, unchanged from the CMOS5L template |
 
 ## Verification
@@ -90,6 +90,7 @@ Outputs: `uo[0]` SDO, `uo[1]` halted, `uo[2]` rx_empty, `uo[3]` tx_full, `uo[4]`
 | `tb_core_can` | against a CAN bus model: 30 frames (stuffing worst cases, random ID/DLC/data, one unacknowledged), de-stuffing, CRC-15, ACK slot, EOF, and every TX edge exactly on the bit grid |
 | `tb_top` | end to end through the host SPI port: I2C (write, repeated START, read ACK/NACK, wrong address), 16 random I2C writes, UART firmware swap, 32 random UART bytes, and 7 concurrent assertions on the core and host port every cycle |
 | `tb_icarus` | the RTL compiled as plain Verilog-2005 in Icarus (the CI simulator): status byte, a small program, the UART firmware |
+| `test/test.py` | cocotb, only through the chip's pins: smoke test, UART TX (10 bytes), UART RX (9 frames + a dropped framing error), JTAG (IDCODE, IR capture, BYPASS against a Python TAP), CAN (4 frames against a bit-exact stuffed + CRC-15 reference, every edge on the bit grid, ACK and no-ACK) |
 
 Run everything (Windows, Vivado xsim + Icarus, from `dv/`):
 
@@ -99,6 +100,21 @@ powershell -ExecutionPolicy Bypass -File .\run_all.ps1
 
 `sim.bat` has the Vivado path on its `VIV=` line; edit it for your install. Single test:
 `.\sim.bat tb_spi spi_master.sv spi_slave_model.sv tb_spi.sv` (add `-gui` first for waveforms).
+
+### Gate level
+
+The firmware is also checked on gates, in two ways:
+
+| Flow | Netlist | Tests | Result |
+|---|---|---|---|
+| `bash dv/synth_gl.sh` (WSL), then `.\run_all.ps1 -Gates` | Yosys, mapped to IHP SG13CMOS5L cells (models built from the liberty file) | all 11 core and top testbenches: every firmware with its full protocol model | all pass, 2 min |
+| GitHub `gl_test` (`make GATES=yes` in `test/`) | the routed netlist from the `gds` job, official IHP cell models | the 5 cocotb tests | all pass locally on the Yosys netlist (4 min) |
+
+Under `GL` the testbenches skip what only exists in RTL: the 7 assertions in `tb_top` that probe core
+internals and the `pc` check in `tb_core_jmp` (its pin and halt checks stay). A netlist has no parameters,
+so `synth_gl.sh` also builds the two `PIN_OUT_RESET` variants that `tb_core_i2c` and `tb_core_jmp` use.
+After changing the firmware, run `.\sim.bat gen_fw_hex emu_isa_pkg.sv emu_fw_pkg.sv gen_fw_hex.sv` in `dv/`
+to refresh `test/fw/*.hex`. A mutation check (one CAN `WAIT` one clock longer) fails the cocotb CAN test.
 
 ## Synthesis (Yosys 0.70, IHP SG13CMOS5L typical 1.2 V / 25 C)
 
@@ -117,12 +133,13 @@ and timing at 10 MHz), `precheck`, `gl_test` and `test`. Its 3D layout: https://
 
 ## What is still needed before submission
 
-1. Let the GitHub workflows confirm the upgraded 128-word design (they run on every push).
+1. Functional coverage and more assertions.
 2. Submit through the competition form before 18 Jan 2027.
 
 ## Known limits
 
 - Program memory is flip-flops; an SRAM macro would cut most of the area.
 - The I2C write reply only guarantees bit 0 (the ack); the other bits are leftover ISR content.
-- `test/test.py` and `test/requirements.txt` (cocotb 2.0.1) were not run locally: cocotb is not installed
-  here. The same checks pass in `dv/tb_icarus.v`.
+- The cocotb CAN test runs at 160 clocks per bit (62.5 kbit/s at 10 MHz): a host on the SPI port at clk/10
+  needs about 340 clocks per FIFO byte, and the firmware stalls if the FIFO runs dry mid-frame. The core
+  itself is tested at 40 clocks per bit in `tb_core_can`.

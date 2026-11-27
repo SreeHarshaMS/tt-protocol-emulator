@@ -9,6 +9,7 @@ module tb_core_jmp;
   logic        prog_we = 0;
   logic [6:0]  prog_addr = 0;
   logic [15:0] prog_data = 0;
+  logic [6:0]  pc_seen;
   logic [7:0]  rx_rdata;
   logic        rx_empty, tx_full;
   logic [7:0]  pin_out, pin_oe;
@@ -16,7 +17,11 @@ module tb_core_jmp;
   logic [15:0] prog [128];
   int          errors = 0;
 
+`ifdef GL
+  emu_core_po00 dut (
+`else
   emu_core #(.PIN_OUT_RESET(8'h00)) dut (
+`endif
     .clk(clk), .rst_n(rst_n), .run(run),
     .prog_we(prog_we), .prog_addr(prog_addr), .prog_data(prog_data),
     .tx_wr(1'b0), .tx_wdata(8'h00), .tx_full(tx_full),
@@ -69,9 +74,14 @@ module tb_core_jmp;
     run <= 1'b1;
 
     repeat (100) @(posedge clk);
-    if (!halted || pin_out[4:0] !== 5'b11111 || dut.pc !== 7'd126) begin
+`ifdef GL
+    pc_seen = 7'd126;                 // the gate-level netlist has no pc signal; pins + halt still checked
+`else
+    pc_seen = dut.pc;
+`endif
+    if (!halted || pin_out[4:0] !== 5'b11111 || pc_seen !== 7'd126) begin
       errors++;
-      $display("FAIL: halted=%b pins=%05b (want 11111) pc=%0d (want 126)", halted, pin_out[4:0], dut.pc);
+      $display("FAIL: halted=%b pins=%05b (want 11111) pc=%0d (want 126)", halted, pin_out[4:0], pc_seen);
     end else $display("ok  : X==Y, X!=Y, X==0, X!=0, DJNZ and addresses up to 127 all behave");
 
     if (errors == 0) $display("TB_CORE_JMP PASS");

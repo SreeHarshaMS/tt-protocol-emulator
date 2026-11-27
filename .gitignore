@@ -20,3 +20,7 @@ __pycache__/
 # Tiny Tapeout flow output
 runs/
 tt_submission/
+
+# gate-level netlists made by dv/synth_gl.sh
+dv/gl/
+test/gate_level_netlist.v

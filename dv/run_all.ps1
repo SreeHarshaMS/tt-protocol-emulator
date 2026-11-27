@@ -2,10 +2,20 @@
 #   Vivado xsim (through .\sim.bat) for the SystemVerilog testbenches,
 #   Icarus (iverilog -g2005) for tb_icarus, which also proves the RTL in ..\src is plain Verilog-2005.
 # Usage (from this folder):  powershell -ExecutionPolicy Bypass -File .\run_all.ps1
-$rtl  = '..\src\sync_fifo.v ..\src\emu_core.v'
+#   -Gates : run the core and top testbenches on the Yosys IHP netlists in gl\ (make them with
+#            dv/synth_gl.sh in WSL) instead of the RTL; the block-level tb_uart/spi/i2c are skipped.
+param([switch]$Gates)
+if ($Gates) {
+  if (-not (Test-Path gl\emu_core_gl.v)) { 'gl\emu_core_gl.v missing: run  bash dv/synth_gl.sh  in WSL first'; exit 1 }
+  $rtl    = 'gl_defines.vh gl\ihp_cells.v gl\emu_core_gl.v'
+  $toprtl = 'gl_defines.vh gl\ihp_cells.v gl\top_gl.v'
+} else {
+  $rtl    = '..\src\sync_fifo.v ..\src\emu_core.v'
+  $toprtl = "$rtl ..\src\host_if.v ..\src\project.v"
+}
 $core = "emu_isa_pkg.sv $rtl"
 $fw   = "emu_isa_pkg.sv emu_fw_pkg.sv $rtl"
-$top  ="emu_isa_pkg.sv emu_fw_pkg.sv $rtl ..\src\host_if.v ..\src\project.v"
+$top  = "emu_isa_pkg.sv emu_fw_pkg.sv $toprtl"
 $tests = @(
   @('tb_uart',      'uart_tx.sv uart_rx.sv tb_uart.sv'),
   @('tb_spi',       'spi_master.sv spi_slave_model.sv tb_spi.sv'),
@@ -22,6 +32,7 @@ $tests = @(
   @('tb_core_can',  "$fw can_bus_model.sv tb_core_can.sv"),
   @('tb_top',       "$top i2c_slave_model.sv uart_rx.sv tb_top.sv")
 )
+if ($Gates) { $tests = $tests | Where-Object { $_[0] -like 'tb_core_*' -or $_[0] -eq 'tb_top' } }
 $failed = 0
 
 function Show-Result($name, $log) {
@@ -41,6 +52,11 @@ foreach ($t in $tests) {
     '{0,-14} TIMEOUT' -f $t[0]; $failed++; continue
   }
   if (-not (Show-Result $t[0] $log)) { $failed++ }
+}
+
+if ($Gates) {
+  if ($failed -eq 0) { 'ALL GATE-LEVEL TESTS PASS' } else { "$failed gate-level test(s) failed"; exit 1 }
+  exit 0
 }
 
 $log = 'run_tb_icarus.txt'
