@@ -110,6 +110,7 @@ module tb_top;
 
   always @(posedge clk) if (u_valid) seen.push_back(u_data);
 
+`ifndef GL   // these probe RTL internals that do not exist in the gate-level netlist
   // ---- invariants of the core and host port, checked on every clock
   a_stopped_pc: assert property (@(posedge clk) disable iff (!rst_n)
       !dut.u_core.run |=> $stable(dut.u_core.pc))
@@ -132,6 +133,7 @@ module tb_top;
   a_host_push_room: assert property (@(posedge clk) disable iff (!rst_n)
       dut.u_host.tx_wr |-> !dut.u_core.tx_full)
     else begin errors++; $display("FAIL: assertion a_host_push_room at %0t (byte would be dropped)", $time); end
+`endif
 
   logic [7:0] rnd;
   logic [7:0] exp_q [$];

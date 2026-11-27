@@ -1,15 +1,35 @@
 # SPDX-FileCopyrightText: 2026
 # SPDX-License-Identifier: Apache-2.0
 #
-# Smoke test for the Tiny Tapeout CI (cocotb + Icarus, RTL and gate level):
-# talks to the design only through the host SPI port on ui_in / uo_out.
+# cocotb tests for the Tiny Tapeout CI. They run twice: on the RTL (test job) and on the routed
+# gate-level netlist (gl_test job, GATES=yes). Everything goes through the chip's pins: the host
+# SPI port on ui_in / uo_out and the eight emulator pins on uio (with the pull-up pads in tb.v).
+#
+#   test_project   smoke test: hand-written 3-word program, status bits
+#   test_uart_tx   fw_uart_tx: bytes pushed by the host appear on pin 0 as 8N1 frames
+#   test_uart_rx   fw_uart_rx: frames driven on pin 1 come back through the RX FIFO, a framing error is dropped
+#   test_jtag      fw_jtag against a TAP model: TMS reset, 32-bit IDCODE, IR capture, BYPASS
+#   test_can       fw_can against a CAN receiver: exact stuffed bit stream (stuff bits + CRC-15 made by
+#                  the core), every TX edge on the bit grid, ACK slot, unacknowledged frame reported
+#
+# The firmware images in fw/ are written by dv/gen_fw_hex.sv from dv/emu_fw_pkg.sv, the same
+# generator the SystemVerilog testbenches use.
+
+import os
+import random
 
 import cocotb
 from cocotb.clock import Clock
-from cocotb.triggers import ClockCycles
+from cocotb.triggers import ClockCycles, Edge, FallingEdge, RisingEdge, Timer
+from cocotb.utils import get_sim_time
 
 SDI, SCK, CS_N = 0b001, 0b010, 0b100
+CLK_NS = 100  # 10 MHz
+FW_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fw")
 
+
+# ---------------------------------------------------------------------------------------------
+# host SPI port
 
 async def spi_byte(dut, tx):
     """Mode 0, MSB first, SCK = clk / 10. CS_n must already be low."""
@@ -42,18 +62,64 @@ async def status(dut):
     return await frame(dut, [0x05, 0x00])
 
 
-@cocotb.test()
-async def test_project(dut):
-    clock = Clock(dut.clk, 100, unit="ns")  # 10 MHz
-    cocotb.start_soon(clock.start())
+async def push(dut, b):
+    while (await status(dut)) & 0x01:          # TX FIFO full
+        pass
+    await frame(dut, [0x03, b & 0xFF])
 
+
+async def pop(dut, limit=200):
+    for _ in range(limit):
+        if not (await status(dut)) & 0x02:     # RX FIFO not empty
+            return await frame(dut, [0x04, 0x00])
+    raise AssertionError("RX FIFO stayed empty")
+
+
+async def start(dut):
+    cocotb.start_soon(Clock(dut.clk, CLK_NS, unit="ns").start())
     dut.ena.value = 1
     dut.ui_in.value = CS_N
-    dut.uio_in.value = 0
+    dut.ext_in.value = 0xFF
+    dut.can_loop.value = 0
     dut.rst_n.value = 0
     await ClockCycles(dut.clk, 10)
     dut.rst_n.value = 1
     await ClockCycles(dut.clk, 10)
+
+
+async def load_fw(dut, name):
+    words = [int(line, 16) for line in open(os.path.join(FW_DIR, name + ".hex")) if line.strip()]
+    assert len(words) == 64
+    for addr, word in enumerate(words):
+        await frame(dut, [0x01, addr, word >> 8, word & 0xFF])
+    await frame(dut, [0x02, 0x01])  # run
+
+
+def now():
+    """Simulation time in clock cycles."""
+    return get_sim_time("ns") / CLK_NS
+
+
+async def wait_until(cycle):
+    dt = (cycle - now()) * CLK_NS
+    if dt > 0:
+        await Timer(dt, unit="ns")
+
+
+def set_pin(dut, pin, level):
+    v = int(dut.ext_in.value)
+    dut.ext_in.value = (v | (1 << pin)) if level else (v & ~(1 << pin) & 0xFF)
+
+
+def out_bit(dut, pin):
+    return (int(dut.uio_out.value) >> pin) & 1
+
+
+# ---------------------------------------------------------------------------------------------
+
+@cocotb.test()
+async def test_project(dut):
+    await start(dut)
 
     # after reset: stopped, RX FIFO empty, TX FIFO not full, not halted
     st = await status(dut)
@@ -72,3 +138,259 @@ async def test_project(dut):
     st = await status(dut)
     dut._log.info(f"status after HALT = {st:02x}")
     assert st == 0x0E  # halted, run, rx_empty
+
+
+# ---------------------------------------------------------------------------------------------
+# UART, 16 clocks per bit
+
+UART_BIT = 16
+
+
+@cocotb.test()
+async def test_uart_tx(dut):
+    await start(dut)
+    await load_fw(dut, "uart_tx")
+    await ClockCycles(dut.clk, 20)
+    assert (int(dut.uio_oe.value) & 1) == 1 and out_bit(dut, 0) == 1, "TX pin not idle high"
+
+    got = []
+
+    async def receiver():
+        while True:
+            await FallingEdge(dut.pin0)
+            t0 = now()
+            await wait_until(t0 + UART_BIT / 2)
+            assert out_bit(dut, 0) == 0, "start bit glitch"
+            b = 0
+            for i in range(8):
+                await wait_until(t0 + (i + 1.5) * UART_BIT)
+                b |= out_bit(dut, 0) << i
+            await wait_until(t0 + 9.5 * UART_BIT)
+            assert out_bit(dut, 0) == 1, "stop bit is 0"
+            got.append(b)
+
+    cocotb.start_soon(receiver())
+    data = [0x55, 0xA3, 0x00, 0xFF, 0x80, 0x01] + [random.randrange(256) for _ in range(4)]
+    for b in data:
+        await push(dut, b)
+    await ClockCycles(dut.clk, 12 * UART_BIT)
+    dut._log.info("uart tx sent " + " ".join(f"{b:02x}" for b in got))
+    assert got == data
+
+
+@cocotb.test()
+async def test_uart_rx(dut):
+    await start(dut)
+    await load_fw(dut, "uart_rx")
+
+    async def send(b, stop=1):
+        bits = [0] + [(b >> i) & 1 for i in range(8)] + [stop]
+        for bit in bits:
+            set_pin(dut, 1, bit)
+            await ClockCycles(dut.clk, UART_BIT)
+        set_pin(dut, 1, 1)
+        await ClockCycles(dut.clk, 2 * UART_BIT)
+
+    for b in [0x5A, 0x00, 0xFF, 0x81] + [random.randrange(256) for _ in range(4)]:
+        await send(b)
+        r = await pop(dut)
+        assert r == b, f"uart rx got {r:02x} expected {b:02x}"
+    await send(0x77, stop=0)                  # framing error: must be dropped
+    await ClockCycles(dut.clk, 4 * UART_BIT)
+    assert (await status(dut)) & 0x02, "a frame with a bad stop bit was pushed"
+    await send(0x3C)
+    assert await pop(dut) == 0x3C
+    dut._log.info("uart rx: 9 good frames received, framing error dropped")
+
+
+# ---------------------------------------------------------------------------------------------
+# JTAG: pin 0 TCK, 1 TMS, 2 TDI, 3 TDO
+
+IDCODE = 0x1BEEF0CB
+TLR, RTI, SEL_DR, CAP_DR, SH_DR, EX1_DR, PAU_DR, EX2_DR, UPD_DR, \
+    SEL_IR, CAP_IR, SH_IR, EX1_IR, PAU_IR, EX2_IR, UPD_IR = range(16)
+TAP_NEXT = {  # state: (next if TMS=0, next if TMS=1)
+    TLR: (RTI, TLR), RTI: (RTI, SEL_DR), SEL_DR: (CAP_DR, SEL_IR), CAP_DR: (SH_DR, EX1_DR),
+    SH_DR: (SH_DR, EX1_DR), EX1_DR: (PAU_DR, UPD_DR), PAU_DR: (PAU_DR, EX2_DR), EX2_DR: (SH_DR, UPD_DR),
+    UPD_DR: (RTI, SEL_DR), SEL_IR: (CAP_IR, TLR), CAP_IR: (SH_IR, EX1_IR), SH_IR: (SH_IR, EX1_IR),
+    EX1_IR: (PAU_IR, UPD_IR), PAU_IR: (PAU_IR, EX2_IR), EX2_IR: (SH_IR, UPD_IR), UPD_IR: (RTI, SEL_DR),
+}
+
+
+class Tap:
+    """IEEE 1149.1 TAP with IDCODE (IR=1, selected by reset) and BYPASS (IR=F); IR capture 0101."""
+
+    def __init__(self, dut):
+        self.dut, self.st, self.ir, self.ir_sr, self.dr, self.byp = dut, TLR, 1, 0, 0, 0
+
+    async def run(self):
+        dut = self.dut
+        while True:
+            await RisingEdge(dut.pin0)
+            tms, tdi = out_bit(dut, 1), out_bit(dut, 2)
+            st = self.st
+            if st == TLR:
+                self.ir = 1
+            elif st == CAP_DR:
+                self.dr, self.byp = IDCODE, 0
+            elif st == SH_DR:
+                self.dr = (self.dr >> 1) | (tdi << 31)
+                self.byp = tdi
+            elif st == CAP_IR:
+                self.ir_sr = 0b0101
+            elif st == SH_IR:
+                self.ir_sr = (self.ir_sr >> 1) | (tdi << 3)
+            elif st == UPD_IR:
+                self.ir = self.ir_sr
+            self.st = TAP_NEXT[st][tms]
+            await FallingEdge(dut.pin0)
+            if self.st == SH_IR:
+                tdo = self.ir_sr & 1
+            elif self.st == SH_DR:
+                tdo = (self.dr & 1) if self.ir == 1 else self.byp
+            else:
+                tdo = 1
+            set_pin(dut, 3, tdo)
+
+
+@cocotb.test()
+async def test_jtag(dut):
+    await start(dut)
+    tap = Tap(dut)
+    cocotb.start_soon(tap.run())
+    await load_fw(dut, "jtag")
+
+    async def tms(bits, n):
+        for b in (0, n - 1, bits):
+            await push(dut, b)
+        await ClockCycles(dut.clk, 20 + 8 * n)   # TMS returns nothing: let the firmware clock the bits
+
+    async def shift(data, n, exit_):
+        for b in (2 if exit_ else 1, n - 1, data):
+            await push(dut, b)
+        return (await pop(dut)) >> (8 - n)
+
+    await tms(0b011111, 6)                    # 5 x TMS=1 -> Test-Logic-Reset, then Run-Test/Idle
+    assert tap.st == RTI and tap.ir == 1
+    await tms(0b001, 3)                       # -> Shift-DR
+    idcode = 0
+    for i in range(4):
+        idcode |= (await shift(0xFF, 8, i == 3)) << (8 * i)
+    await tms(0b01, 2)                        # Update-DR -> Run-Test/Idle
+    dut._log.info(f"jtag IDCODE = {idcode:08x}")
+    assert idcode == IDCODE
+
+    await tms(0b0011, 4)                      # -> Shift-IR
+    cap = await shift(0xF, 4, True)           # load BYPASS, read the IR capture value
+    await tms(0b01, 2)
+    assert cap == 0b0101, f"IR capture {cap:04b}"
+    assert tap.ir == 0xF
+
+    await tms(0b001, 3)                       # -> Shift-DR through BYPASS: output = input delayed by 1
+    r = await shift(0xA5, 8, True)
+    await tms(0b01, 2)
+    assert r == (0xA5 << 1) & 0xFF, f"BYPASS returned {r:02x}"
+    assert tap.st == RTI
+
+
+# ---------------------------------------------------------------------------------------------
+# CAN 2.0A: pin 0 TX, pin 1 RX (tb.v loops TX back to RX; the test drives the ACK bit)
+
+CAN_T = 160  # clocks per bit, as in fw/can.hex
+
+
+def can_crc15(bits):
+    crc = 0
+    for b in bits:
+        fb = b ^ ((crc >> 14) & 1)
+        crc = (crc << 1) & 0x7FFF
+        if fb:
+            crc ^= 0x4599
+    return crc
+
+
+def can_frame_bits(ident, data):
+    bits = [0] + [(ident >> i) & 1 for i in range(10, -1, -1)] + [0, 0, 0]
+    bits += [(len(data) >> i) & 1 for i in range(3, -1, -1)]
+    for d in data:
+        bits += [(d >> i) & 1 for i in range(7, -1, -1)]
+    return bits
+
+
+def can_stuff(bits):
+    out, run, last = [], 0, None
+    for b in bits:
+        out.append(b)
+        run = run + 1 if b == last else 1
+        last = b
+        if run == 5:
+            out.append(1 - b)
+            last, run = 1 - b, 1
+    return out
+
+
+async def can_send(dut, raw):
+    for s in range(0, len(raw), 8):
+        chunk = raw[s:s + 8]
+        v = 0
+        for i, b in enumerate(chunk):
+            v |= b << (7 - i)
+        await push(dut, len(chunk) + 2)
+        await push(dut, v)
+    for b in (1, 2, 0):
+        await push(dut, b)
+
+
+@cocotb.test()
+async def test_can(dut):
+    await start(dut)
+    dut.can_loop.value = 1
+    await load_fw(dut, "can")
+    await ClockCycles(dut.clk, 20)
+    assert out_bit(dut, 0) == 1, "CAN TX not recessive after start"
+
+    frames = [(0x000, [0x00] * 8, True),      # long dominant runs: stuff bit every 5 bits
+              (0x7EF, [0xFF] * 3, True),      # long recessive runs
+              (0x0F0, [0xDE, 0xAD], False),   # nobody acknowledges
+              (random.randrange(2048), [random.randrange(256) for _ in range(random.randrange(9))], True)]
+    total_stuff = 0
+    for ident, data, acked in frames:
+        raw = can_frame_bits(ident, data)
+        crc = can_crc15(raw)
+        stuffed = can_stuff(raw + [(crc >> i) & 1 for i in range(14, -1, -1)])
+        total_stuff += len(stuffed) - len(raw) - 15
+        expect = stuffed + [1, 1, 1] + [1] * 7      # CRC delimiter, ACK slot (TX recessive), ACK delimiter, EOF
+        ack_slot = len(stuffed) + 1
+
+        edges = []
+
+        async def watch():
+            while True:
+                await Edge(dut.pin0)
+                edges.append(now())
+
+        sender = cocotb.start_soon(can_send(dut, raw))
+        await FallingEdge(dut.pin0)                 # SOF
+        t0 = now()
+        w = cocotb.start_soon(watch())
+        sampled = [0]
+        for k in range(1, len(expect)):
+            if k == ack_slot and acked:
+                await wait_until(t0 + k * CAN_T)
+                set_pin(dut, 1, 0)                   # dominant ACK from a receiver
+            if k == ack_slot + 1:
+                await wait_until(t0 + k * CAN_T)
+                set_pin(dut, 1, 1)
+            await wait_until(t0 + (k + 0.5) * CAN_T)
+            sampled.append(out_bit(dut, 0))
+        w.cancel()
+        await sender
+        assert sampled == expect, f"frame {ident:03x}: TX bits differ from the stuffed reference"
+        off = [e - t0 for e in edges if e - t0 > 0]
+        bad = [e for e in off if abs(e - round(e / CAN_T) * CAN_T) > 1e-6]
+        assert not bad, f"frame {ident:03x}: TX edges off the {CAN_T}-clock grid at {bad[:4]}"
+        st = await pop(dut, limit=2000)
+        assert (st & 1) == (0 if acked else 1), f"frame {ident:03x}: ACK status {st & 1}, acked={acked}"
+        dut._log.info(f"can frame {ident:03x} dlc {len(data)}: {len(stuffed)} bits incl. "
+                      f"{len(stuffed) - len(raw) - 15} stuff, crc {crc:04x}, acked={acked} ok")
+    assert total_stuff > 0

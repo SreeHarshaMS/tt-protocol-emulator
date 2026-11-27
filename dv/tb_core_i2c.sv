@@ -38,7 +38,11 @@ module tb_core_i2c;
   endgenerate
   assign pad[1] = slv_sda_oe ? 1'b0 : 1'bz;
 
+`ifdef GL
+  emu_core_pofc dut (
+`else
   emu_core #(.PIN_OUT_RESET(8'hFC)) dut (
+`endif
     .clk(clk), .rst_n(rst_n), .run(run),
     .prog_we(prog_we), .prog_addr(prog_addr), .prog_data(prog_data),
     .tx_wr(tx_wr), .tx_wdata(tx_wdata), .tx_full(tx_full),

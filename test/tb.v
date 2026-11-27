@@ -18,10 +18,22 @@ module tb ();
   reg rst_n;
   reg ena;
   reg [7:0] ui_in;
-  reg [7:0] uio_in;
   wire [7:0] uo_out;
   wire [7:0] uio_out;
   wire [7:0] uio_oe;
+
+  // Pads: every uio pin has a pull-up and reads back what the chip drives on it. The cocotb test
+  // pulls a pin low by clearing its bit in ext_in. With can_loop = 1, pin 1 (CAN RX) also follows
+  // pin 0 (CAN TX), like a transceiver on a bus: the test only has to drive the dominant ACK bit.
+  reg  [7:0] ext_in;
+  reg        can_loop;
+  wire [7:0] pads   = (uio_oe & uio_out) | ~uio_oe;
+  wire [7:0] uio_in = pads & ext_in & ~{6'b0, can_loop & ~pads[0], 1'b0};
+  wire       pin0   = uio_out[0];   // single-bit handle for edge triggers
+  initial begin
+    ext_in   = 8'hFF;
+    can_loop = 1'b0;
+  end
 
   // Design under test:
   tt_um_sreeharshams_protocol_emulator user_project (
