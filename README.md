@@ -1,7 +1,7 @@
 # Programmable protocol emulator
 
 A small programmable pin-I/O core for the Jane Street open-source ASIC competition (IHP 130nm CMOS5L via
-Tiny Tapeout, up to 6x4 tiles, deadline 18 Jan 2027). Protocols are firmware, not fixed logic: UART (TX and RX), SPI,
+Tiny Tapeout, up to 8x4 tiles, deadline 18 Jan 2027). Protocols are firmware, not fixed logic: UART (TX and RX), SPI,
 I2C, JTAG, SWD and CAN run on the same core and the same pins, and new ones can be loaded after fabrication.
 
 This folder is laid out as a Tiny Tapeout CMOS5L project (`src/`, `test/`, `docs/`, `info.yaml`,
@@ -74,7 +74,7 @@ Outputs: `uo[0]` SDO, `uo[1]` halted, `uo[2]` rx_empty, `uo[3]` tx_full, `uo[4]`
 | `test/` | Tiny Tapeout CI tests (cocotb + Icarus, RTL and routed gate-level netlist): `tb.v`, `test.py`, `fw/*.hex`, `Makefile`, `requirements.txt` |
 | `docs/info.md` | datasheet page for Tiny Tapeout |
 | `dv/` | verification: SystemVerilog testbenches, slave models, ISA and firmware packages, fixed-function reference blocks (`uart_tx/rx`, `spi_master`, `i2c_master`), `tb_icarus.v`, `run_all.ps1`, `sim.bat`, `synth_ihp.sh`, `synth_gl.sh`, `gen_fw_hex.sv` |
-| `.github/workflows/` | `gds.yaml` and `test.yaml`, unchanged from the CMOS5L template |
+| `.github/workflows/` | `gds.yaml`, `test.yaml` and `docs.yaml` from the Tiny Tapeout IHP template (main branch, `tt-gds-action@ttihp27a`) |
 
 ## Verification
 
@@ -125,7 +125,7 @@ on first run). It uses Yosys's built-in Verilog reader, like the Tiny Tapeout fl
 | Metric | Value |
 |---|---|
 | Cells | 9,625 |
-| Cell area | 191,069 um^2, about 21% of the 6x4 area (1,289 x 711 um) |
+| Cell area | 191,069 um^2, about 19% of the nominal 8x4 area (32 tiles of 202 x 155 um, about 1.0 mm^2) |
 | Flip-flops | 2,341 (60% of the area; 2,048 of them are the program memory) |
 
 The 64-word v1 and the 128-word v2 with the CRC unit both passed the full GitHub flow: `gds` (place-and-route

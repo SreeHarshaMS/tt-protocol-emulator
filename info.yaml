@@ -7,8 +7,8 @@ project:
   language:     "Verilog" # other examples include SystemVerilog, Amaranth, VHDL, etc
   clock_hz:     10000000       # Clock frequency in Hz (or 0 if not applicable)
 
-  # How many tiles your design occupies? The Jane Street competition allows up to 6x4 on CMOS5L.
-  tiles: "6x4"
+  # How many tiles your design occupies? The Jane Street competition allows up to 8x4 on CMOS5L.
+  tiles: "8x4"          # Valid values: 1x1, 1x2, 2x2, 3x2, 4x2, 6x2, 8x2, 3x4, 4x4, 5x4, 6x4 or 8x4
 
   # Your top module name must start with "tt_um_". Make it unique by including your github username:
   top_module:  "tt_um_sreeharshams_protocol_emulator"
@@ -46,10 +46,10 @@ pinout:
   uo[7]: ""
 
   # Bidirectional pins
-  uio[0]: "PIN0 (SCL / UART TX / SPI SCK)"
-  uio[1]: "PIN1 (SDA / SPI MOSI)"
-  uio[2]: "PIN2 (SPI MISO)"
-  uio[3]: "PIN3 (SPI CS_N)"
+  uio[0]: "PIN0 (UART TX / SPI SCK / SCL / TCK / SWCLK / CAN TX)"
+  uio[1]: "PIN1 (UART RX / SPI MOSI / SDA / TMS / SWDIO / CAN RX)"
+  uio[2]: "PIN2 (SPI MISO / TDI)"
+  uio[3]: "PIN3 (SPI CS_N / TDO)"
   uio[4]: "PIN4"
   uio[5]: "PIN5"
   uio[6]: "PIN6"
