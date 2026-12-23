@@ -11,12 +11,17 @@
 #   test_jtag      fw_jtag against a TAP model: TMS reset, 32-bit IDCODE, IR capture, BYPASS
 #   test_can       fw_can against a CAN receiver: exact stuffed bit stream (stuff bits + CRC-15 made by
 #                  the core), every TX edge on the bit grid, ACK slot, unacknowledged frame reported
+#   test_ws2812    the WS2812 LED driver, a protocol written only in assembly: pulse widths, bit
+#                  periods and the decoded colour bytes
+#   test_assembler tools/test_emuasm.py: the firmware sources assemble to exactly the images the
+#                  SystemVerilog generator built and the dv/ testbenches verified; tools/test_emu_host.py
 #
-# The firmware images in fw/ are written by dv/gen_fw_hex.sv from dv/emu_fw_pkg.sv, the same
-# generator the SystemVerilog testbenches use.
+# Every test loads its firmware by assembling firmware/<name>.s with tools/emuasm.py, so CI runs the
+# toolchain end to end, on the RTL and on the routed netlist.
 
 import os
 import random
+import sys
 
 import cocotb
 from cocotb.clock import Clock
@@ -25,7 +30,12 @@ from cocotb.utils import get_sim_time
 
 SDI, SCK, CS_N = 0b001, 0b010, 0b100
 CLK_NS = 100  # 10 MHz
-FW_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fw")
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(ROOT, "tools"))
+import emu_host  # noqa: E402
+import emuasm  # noqa: E402
+import test_emu_host  # noqa: E402
+import test_emuasm  # noqa: E402
 
 
 # ---------------------------------------------------------------------------------------------
@@ -87,9 +97,10 @@ async def start(dut):
     await ClockCycles(dut.clk, 10)
 
 
-async def load_fw(dut, name):
-    words = [int(line, 16) for line in open(os.path.join(FW_DIR, name + ".hex")) if line.strip()]
-    assert len(words) == 64
+async def load_fw(dut, name, **params):
+    src = open(os.path.join(ROOT, "firmware", name + ".s")).read()
+    words, n = emuasm.assemble(src, params, 64)
+    dut._log.info(f"{name}.s {params or ''}: {n} words")
     for addr, word in enumerate(words):
         await frame(dut, [0x01, addr, word >> 8, word & 0xFF])
     await frame(dut, [0x02, 0x01])  # run
@@ -149,7 +160,7 @@ UART_BIT = 16
 @cocotb.test()
 async def test_uart_tx(dut):
     await start(dut)
-    await load_fw(dut, "uart_tx")
+    await load_fw(dut, "uart_tx", B=UART_BIT)
     await ClockCycles(dut.clk, 20)
     assert (int(dut.uio_oe.value) & 1) == 1 and out_bit(dut, 0) == 1, "TX pin not idle high"
 
@@ -181,7 +192,7 @@ async def test_uart_tx(dut):
 @cocotb.test()
 async def test_uart_rx(dut):
     await start(dut)
-    await load_fw(dut, "uart_rx")
+    await load_fw(dut, "uart_rx", B=UART_BIT)
 
     async def send(b, stop=1):
         bits = [0] + [(b >> i) & 1 for i in range(8)] + [stop]
@@ -258,7 +269,7 @@ async def test_jtag(dut):
     await start(dut)
     tap = Tap(dut)
     cocotb.start_soon(tap.run())
-    await load_fw(dut, "jtag")
+    await load_fw(dut, "jtag", H=2)
 
     async def tms(bits, n):
         for b in (0, n - 1, bits):
@@ -296,7 +307,7 @@ async def test_jtag(dut):
 # ---------------------------------------------------------------------------------------------
 # CAN 2.0A: pin 0 TX, pin 1 RX (tb.v loops TX back to RX; the test drives the ACK bit)
 
-CAN_T = 160  # clocks per bit, as in fw/can.hex
+CAN_T = 160  # clocks per bit (a host at SPI clk/10 needs about 340 clocks per FIFO byte)
 
 
 def can_crc15(bits):
@@ -329,15 +340,9 @@ def can_stuff(bits):
     return out
 
 
-async def can_send(dut, raw):
-    for s in range(0, len(raw), 8):
-        chunk = raw[s:s + 8]
-        v = 0
-        for i, b in enumerate(chunk):
-            v |= b << (7 - i)
-        await push(dut, len(chunk) + 2)
-        await push(dut, v)
-    for b in (1, 2, 0):
+async def can_send(dut, ident, data):
+    # the command bytes come from the host driver, so this test also checks tools/emu_host.py
+    for b in emu_host.can_commands(ident, data):
         await push(dut, b)
 
 
@@ -345,7 +350,7 @@ async def can_send(dut, raw):
 async def test_can(dut):
     await start(dut)
     dut.can_loop.value = 1
-    await load_fw(dut, "can")
+    await load_fw(dut, "can", T=CAN_T)
     await ClockCycles(dut.clk, 20)
     assert out_bit(dut, 0) == 1, "CAN TX not recessive after start"
 
@@ -369,7 +374,7 @@ async def test_can(dut):
                 await Edge(dut.pin0)
                 edges.append(now())
 
-        sender = cocotb.start_soon(can_send(dut, raw))
+        sender = cocotb.start_soon(can_send(dut, ident, data))
         await FallingEdge(dut.pin0)                 # SOF
         t0 = now()
         w = cocotb.start_soon(watch())
@@ -394,3 +399,51 @@ async def test_can(dut):
         dut._log.info(f"can frame {ident:03x} dlc {len(data)}: {len(stuffed)} bits incl. "
                       f"{len(stuffed) - len(raw) - 15} stuff, crc {crc:04x}, acked={acked} ok")
     assert total_stuff > 0
+
+
+# ---------------------------------------------------------------------------------------------
+# WS2812: pin 0 DIN. Written only in assembly (firmware/ws2812.s), never designed into the chip.
+
+WS_H0, WS_H1, WS_TB = 4, 8, 13   # 0.4 / 0.8 / 1.3 us at the 10 MHz chip clock
+
+
+@cocotb.test()
+async def test_ws2812(dut):
+    await start(dut)
+    await load_fw(dut, "ws2812", H0=WS_H0, H1=WS_H1, TB=WS_TB)
+    await ClockCycles(dut.clk, 20)
+    assert (int(dut.uio_oe.value) & 1) == 1 and out_bit(dut, 0) == 0, "DIN not driven low"
+
+    bits, rises = [], []
+
+    async def strip():
+        while True:
+            await RisingEdge(dut.pin0)
+            t0 = now()
+            await FallingEdge(dut.pin0)
+            w = now() - t0
+            assert w in (WS_H0, WS_H1), f"high pulse of {w} clocks"
+            bits.append(1 if w == WS_H1 else 0)
+            rises.append(t0)
+
+    cocotb.start_soon(strip())
+    data = [0x00, 0xFF, 0x80, 0x01, 0xAA, 0x55] + [random.randrange(256) for _ in range(6)]
+    for b in data:
+        await push(dut, b)
+    await ClockCycles(dut.clk, 30 * WS_TB)
+    got = [int("".join(map(str, bits[i:i + 8])), 2) for i in range(0, len(bits), 8)]
+    dut._log.info("ws2812 sent " + " ".join(f"{b:02x}" for b in got))
+    assert got == data
+    # inside a byte every bit starts exactly TB clocks after the previous one (between bytes the
+    # line can stay low longer: this host is slower than the LEDs, which is fine below 50 us)
+    for i in range(1, len(rises)):
+        if i % 8:
+            assert rises[i] - rises[i - 1] == WS_TB, f"bit {i}: period {rises[i] - rises[i - 1]}"
+
+
+@cocotb.test()
+async def test_assembler(dut):
+    """Pure Python: firmware sources against the images verified by the SystemVerilog testbenches,
+    and the host driver against a model of the host port."""
+    assert test_emuasm.check_all(log=dut._log.info) == 0
+    assert test_emu_host.test() == 0

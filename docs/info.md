@@ -69,13 +69,15 @@ gate-level netlist.
 | JTAG probe | 46 | 0 TCK, 1 TMS, 2 TDI, 3 TDO | `0 n-1 bits` TMS, `1 n-1 d` SHIFT, `2 n-1 d` SHIFT and exit; shifts return TDO in `[7:8-n]` |
 | SWD probe | 28 | 0 SWCLK, 1 SWDIO | `0 n-1 d` WRITE, `1 n-1` READ (returns the bits; also used for turnarounds) |
 | CAN 2.0A TX | 54 | 0 TX, 1 RX | frame bits in chunks `c+2 d` (c bits MSB-aligned in d), then `1 2 0`; returns the ACK-slot level (0 = acknowledged) |
+| WS2812 LEDs | 19 | 0 DIN | push G, R, B per LED; stop pushing and the LEDs latch. Written after the hardware was finished |
 
 The CAN firmware inserts the stuff bits and computes the CRC-15 itself; the host only sends the raw
 frame bits from SOF to the end of the data. Every path between two bit edges is padded to exactly one
 bit time.
 
 Bit rates are set by `WAIT` values in the firmware. At the 10 MHz chip clock the tested images run at:
-UART 625 kbaud (16 clocks per bit), JTAG TCK 1.67 MHz, CAN 250 kbit/s (40 clocks per bit).
+UART 625 kbaud (16 clocks per bit), JTAG TCK 1.67 MHz, CAN 250 kbit/s (40 clocks per bit), WS2812 800 kbit/s class
+(0.4 / 0.8 us pulses, 1.3 us per bit). Timing is closed at 10 MHz; the WS2812 source also has a 60 MHz parameter set.
 
 ## How to test
 
@@ -127,14 +129,18 @@ the program memory), write the new words with `01`, then send `02 01`.
 2. Send serial data at 625000 baud, 8N1, into `uio[1]`.
 3. When `uo[2]` RX_EMPTY goes low, send `04 00` to read the byte.
 
-The images for the other protocols are produced by `dv/gen_fw_hex.sv` from `dv/emu_fw_pkg.sv` in the
-project repository (`test/fw/*.hex`).
+### Toolchain
+
+The project repository has an assembly source for every protocol in `firmware/*.s`, the assembler
+`tools/emuasm.py` (`python tools/emuasm.py firmware/uart_tx.s -l` writes `uart_tx.hex`, one word per line, address 0
+first), and the host driver `tools/emu_host.py` for Python and MicroPython. The driver loads a program and has a helper
+for each protocol, for example `emu.load_source(open("ws2812.s").read())` followed by `emu.ws2812_show([(255, 0, 0)])`.
 
 ## External hardware
 
 - **Host:** a microcontroller (Raspberry Pi Pico, Arduino, ...) or a USB-SPI adapter on `ui[2:0]` / `uo[0]`.
   The status outputs `uo[4:1]` can go to LEDs or to host inputs.
 - **Device under test:** whatever the firmware talks to on `uio`: a USB-serial adapter, an SPI or I2C
-  peripheral (I2C needs pull-ups on SCL and SDA), a JTAG or SWD target, or a CAN transceiver (TX on
-  `uio[0]`, RX on `uio[1]`).
+  peripheral (I2C needs pull-ups on SCL and SDA), a JTAG or SWD target, a CAN transceiver (TX on
+  `uio[0]`, RX on `uio[1]`), or a WS2812 LED strip (DIN on `uio[0]`).
 - **Optional:** a logic analyser on `uio[7:0]` to see the protocol timing.

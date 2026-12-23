@@ -30,8 +30,14 @@ $tests = @(
   @('tb_core_jtag', "$fw jtag_tap_model.sv tb_core_jtag.sv"),
   @('tb_core_swd',  "$fw swd_target_model.sv tb_core_swd.sv"),
   @('tb_core_can',  "$fw can_bus_model.sv tb_core_can.sv"),
+  @('tb_core_ws2812', "$fw tb_core_ws2812.sv"),
   @('tb_top',       "$top i2c_slave_model.sv uart_rx.sv tb_top.sv")
 )
+# Firmware written only in assembly (firmware/*.s) is assembled here for the testbenches that load it
+python ..\tools\emuasm.py ..\firmware\ws2812.s -o ws2812_10.hex
+python ..\tools\emuasm.py ..\firmware\ws2812.s -D H0=24 -D H1=48 -D TB=78 -o ws2812_60.hex
+if ($LASTEXITCODE -ne 0) { 'assembler failed'; exit 1 }
+
 if ($Gates) { $tests = $tests | Where-Object { $_[0] -like 'tb_core_*' -or $_[0] -eq 'tb_top' } }
 $failed = 0
 

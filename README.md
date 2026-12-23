@@ -2,7 +2,11 @@
 
 A small programmable pin-I/O core for the Jane Street open-source ASIC competition (IHP 130nm CMOS5L via
 Tiny Tapeout, up to 8x4 tiles, deadline 18 Jan 2027). Protocols are firmware, not fixed logic: UART (TX and RX), SPI,
-I2C, JTAG, SWD and CAN run on the same core and the same pins, and new ones can be loaded after fabrication.
+I2C, JTAG, SWD and CAN run on the same core and the same pins, and new ones can be loaded after fabrication:
+WS2812 LED control was added that way, in assembly only, with no change to the RTL.
+
+**Read first:** [`docs/WRITEUP.md`](docs/WRITEUP.md) (architecture, toolchain, verification approach, AI use) and
+[`docs/info.md`](docs/info.md) (datasheet: pins, instruction encoding, bring-up).
 
 This folder is laid out as a Tiny Tapeout CMOS5L project (`src/`, `test/`, `docs/`, `info.yaml`,
 `.github/workflows/` from the template), plus a `dv/` folder with the full verification environment.
@@ -37,17 +41,29 @@ This folder is laid out as a Tiny Tapeout CMOS5L project (`src/`, `test/`, `docs
 Every instruction takes one cycle except `WAIT` (n+1) and a blocked `PULL`/`PUSH`, so protocol timing is
 cycle-exact. Program addresses are 7 bits (128 words). The CRC unit is MSB-first and handles any
 polynomial up to 16 bits (CRC-5 USB, CRC-8 SMBus PEC, CRC-15 CAN, CRC-16 CCITT, ...), one bit per
-`OUT`/`IN` at no extra cycles. Encoders: `dv/emu_isa_pkg.sv`. Firmware: `dv/emu_fw_pkg.sv` and SPI mode 0 in
-`dv/tb_core_spi.sv` (19 words):
+`OUT`/`IN` at no extra cycles.
+
+## Toolchain and firmware
+
+- `tools/emuasm.py`: assembler and disassembler (Python 3, no dependencies): labels, `.param` constants with
+  `-D NAME=value` overrides, expressions, listings. `python tools/emuasm.py firmware/can.s -D T=40 -l`
+- `firmware/*.s`: one documented source per protocol (pins, host commands, timing parameters in the header).
+- `tools/emu_host.py`: host driver for Python and MicroPython (`machine.SPI`, bit-banged GPIO or spidev):
+  load, run, push / pop, and a helper per protocol.
+- `tools/test_emuasm.py`: the sources must assemble to exactly the 14 images that `dv/emu_fw_pkg.sv` (the generator
+  the SystemVerilog testbenches use) wrote to `dv/ref/`. `tools/test_emu_host.py`: the driver against a host-port model.
+  Both also run in CI as the cocotb test `test_assembler`.
 
 | Firmware | Words | Pins | Host protocol |
 |---|---|---|---|
-| `fw_uart_tx` | 12 | 0 TX | push a byte, it is sent 8N1 |
-| `fw_uart_rx` | 11 | 1 RX | each good frame is pushed to the RX FIFO; bad stop bit = dropped |
-| `fw_i2c` | 63 | 0 SCL, 1 SDA | `0` START, `1 d` WRITE (returns ACK), `2 f` READ (f = ACK/NACK), `3` STOP |
-| `fw_jtag` | 46 | 0 TCK, 1 TMS, 2 TDI, 3 TDO | `0 n-1 bits` TMS, `1 n-1 d` SHIFT, `2 n-1 d` SHIFT + exit; shifts return TDO |
-| `fw_swd` | 28 | 0 SWCLK, 1 SWDIO | `0 n-1 d` WRITE, `1 n-1` READ (returns the bits; also used for turnarounds) |
-| `fw_can` | 54 | 0 TX, 1 RX | raw frame bits as `c+2 d` chunks, then `1 2 0`; the core adds stuff bits, CRC-15, ACK/EOF and returns the ACK-slot level |
+| `uart_tx.s` | 12 | 0 TX | push a byte, it is sent 8N1 |
+| `uart_rx.s` | 11 | 1 RX | each good frame is pushed to the RX FIFO; bad stop bit = dropped |
+| `spi.s` | 19 | 0 SCK, 1 MOSI, 2 MISO, 3 CS_N | push a byte, pop the byte received |
+| `i2c.s` | 63 | 0 SCL, 1 SDA | `0` START, `1 d` WRITE (returns ACK), `2 f` READ (f = ACK/NACK), `3` STOP |
+| `jtag.s` | 46 | 0 TCK, 1 TMS, 2 TDI, 3 TDO | `0 n-1 bits` TMS, `1 n-1 d` SHIFT, `2 n-1 d` SHIFT + exit; shifts return TDO |
+| `swd.s` | 28 | 0 SWCLK, 1 SWDIO | `0 n-1 d` WRITE, `1 n-1` READ (returns the bits; also used for turnarounds) |
+| `can.s` | 54 | 0 TX, 1 RX | raw frame bits as `c+2 d` chunks, then `1 2 0`; the core adds stuff bits, CRC-15, ACK/EOF and returns the ACK-slot level |
+| `ws2812.s` | 19 | 0 DIN | push G, R, B bytes per LED; stop pushing to latch. Added after the hardware was finished |
 
 The CAN firmware is cycle-balanced: every path between two bit edges, including stuff bits and FIFO
 refills, takes exactly one bit time (the test fails on a single clock of error).
@@ -71,9 +87,11 @@ Outputs: `uo[0]` SDO, `uo[1]` halted, `uo[2]` rx_empty, `uo[3]` tx_full, `uo[4]`
 | Folder | Contents |
 |---|---|
 | `src/` | synthesizable RTL, plain Verilog-2005: `project.v` (top), `host_if.v`, `emu_core.v`, `sync_fifo.v` |
-| `test/` | Tiny Tapeout CI tests (cocotb + Icarus, RTL and routed gate-level netlist): `tb.v`, `test.py`, `fw/*.hex`, `Makefile`, `requirements.txt` |
+| `test/` | Tiny Tapeout CI tests (cocotb + Icarus, RTL and routed gate-level netlist): `tb.v`, `test.py`, `Makefile`, `requirements.txt` |
+| `firmware/` | assembly source for every protocol |
+| `tools/` | `emuasm.py` assembler / disassembler, `emu_host.py` host driver, their tests |
 | `docs/info.md` | datasheet page for Tiny Tapeout |
-| `dv/` | verification: SystemVerilog testbenches, slave models, ISA and firmware packages, fixed-function reference blocks (`uart_tx/rx`, `spi_master`, `i2c_master`), `tb_icarus.v`, `run_all.ps1`, `sim.bat`, `synth_ihp.sh`, `synth_gl.sh`, `gen_fw_hex.sv` |
+| `dv/` | verification: SystemVerilog testbenches, slave models, ISA and firmware packages, fixed-function reference blocks (`uart_tx/rx`, `spi_master`, `i2c_master`), `tb_icarus.v`, `run_all.ps1`, `sim.bat`, `synth_ihp.sh`, `synth_gl.sh`, `gen_fw_hex.sv` (writes the reference images in `dv/ref/`) |
 | `.github/workflows/` | `gds.yaml`, `test.yaml` and `docs.yaml` from the Tiny Tapeout IHP template (main branch, `tt-gds-action@ttihp27a`) |
 
 ## Verification
@@ -88,9 +106,10 @@ Outputs: `uo[0]` SDO, `uo[1]` halted, `uo[2]` rx_empty, `uo[3]` tx_full, `uo[4]`
 | `tb_core_jtag` | against an IEEE 1149.1 TAP model: TMS reset, 32-bit IDCODE, IR capture, USER register write/read-back (random), BYPASS |
 | `tb_core_swd` | against an SWD debug-port model: line reset, DPIDR, CTRL/STAT power-up handshake, SELECT random write/read, parity, AP FAULT |
 | `tb_core_can` | against a CAN bus model: 30 frames (stuffing worst cases, random ID/DLC/data, one unacknowledged), de-stuffing, CRC-15, ACK slot, EOF, and every TX edge exactly on the bit grid |
+| `tb_core_ws2812` | `firmware/ws2812.s` assembled for 10 MHz and 60 MHz: an LED-strip model checks every pulse width and bit period to the clock and the decoded colours (2 frames each) |
 | `tb_top` | end to end through the host SPI port: I2C (write, repeated START, read ACK/NACK, wrong address), 16 random I2C writes, UART firmware swap, 32 random UART bytes, and 7 concurrent assertions on the core and host port every cycle |
 | `tb_icarus` | the RTL compiled as plain Verilog-2005 in Icarus (the CI simulator): status byte, a small program, the UART firmware |
-| `test/test.py` | cocotb, only through the chip's pins: smoke test, UART TX (10 bytes), UART RX (9 frames + a dropped framing error), JTAG (IDCODE, IR capture, BYPASS against a Python TAP), CAN (4 frames against a bit-exact stuffed + CRC-15 reference, every edge on the bit grid, ACK and no-ACK) |
+| `test/test.py` | cocotb, only through the chip's pins: smoke test, UART TX (10 bytes), UART RX (9 frames + a dropped framing error), JTAG (IDCODE, IR capture, BYPASS against a Python TAP), CAN (4 frames against a bit-exact stuffed + CRC-15 reference, every edge on the bit grid, ACK and no-ACK, frames encoded by `emu_host.py`), WS2812 (pulse widths, bit periods, colours), and the toolchain checks. Every test loads its firmware by assembling `firmware/*.s` |
 
 Run everything (Windows, Vivado xsim + Icarus, from `dv/`):
 
@@ -107,14 +126,15 @@ The firmware is also checked on gates, in two ways:
 
 | Flow | Netlist | Tests | Result |
 |---|---|---|---|
-| `bash dv/synth_gl.sh` (WSL), then `.\run_all.ps1 -Gates` | Yosys, mapped to IHP SG13CMOS5L cells (models built from the liberty file) | all 11 core and top testbenches: every firmware with its full protocol model | all pass, 2 min |
-| GitHub `gl_test` (`make GATES=yes` in `test/`) | the routed netlist from the `gds` job, official IHP cell models | the 5 cocotb tests | all pass locally on the Yosys netlist (4 min) |
+| `bash dv/synth_gl.sh` (WSL), then `.\run_all.ps1 -Gates` | Yosys, mapped to IHP SG13CMOS5L cells (models built from the liberty file) | all 12 core and top testbenches: every firmware with its full protocol model | all pass |
+| GitHub `gl_test` (`make GATES=yes` in `test/`) | the routed netlist from the `gds` job, official IHP cell models | the 7 cocotb tests | pass in CI |
 
 Under `GL` the testbenches skip what only exists in RTL: the 7 assertions in `tb_top` that probe core
 internals and the `pc` check in `tb_core_jmp` (its pin and halt checks stay). A netlist has no parameters,
 so `synth_gl.sh` also builds the two `PIN_OUT_RESET` variants that `tb_core_i2c` and `tb_core_jmp` use.
-After changing the firmware, run `.\sim.bat gen_fw_hex emu_isa_pkg.sv emu_fw_pkg.sv gen_fw_hex.sv` in `dv/`
-to refresh `test/fw/*.hex`. A mutation check (one CAN `WAIT` one clock longer) fails the cocotb CAN test.
+After changing `dv/emu_fw_pkg.sv`, run `.\sim.bat gen_fw_hex emu_isa_pkg.sv emu_fw_pkg.sv gen_fw_hex.sv` in `dv/`
+to refresh `dv/ref/`, and update the matching `firmware/*.s`. Mutation checks: one CAN `WAIT` one clock longer fails
+the cocotb CAN test, and the WS2812 refill path one clock longer fails `tb_core_ws2812`.
 
 ## Synthesis (Yosys 0.70, IHP SG13CMOS5L typical 1.2 V / 25 C)
 
@@ -133,8 +153,9 @@ and timing at 10 MHz), `precheck`, `gl_test` and `test`. Its 3D layout: https://
 
 ## What is still needed before submission
 
-1. Functional coverage and more assertions.
-2. Submit through the competition form before 18 Jan 2027.
+1. Fill in the author's part of "How AI tools were used" in `docs/WRITEUP.md`.
+2. Submit the repository link through the competition form (it opens closer to 18 Jan 2027).
+3. Optional: functional coverage, formal checks, a demo on the Tiny Tapeout board.
 
 ## Known limits
 
