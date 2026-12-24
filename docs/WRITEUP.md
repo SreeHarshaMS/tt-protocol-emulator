@@ -18,7 +18,7 @@ can check each other's pins on the chip itself, and can be chained into protocol
 | Extras | per lane a CRC unit (any polynomial up to 16 bits) and two 16-byte FIFOs; lane-to-lane links; start on the same clock |
 | Host port | SPI slave on `ui[2:0]` / `uo[0]`: load programs, run, push / pop bytes, status, lane configuration; lane-0 commands are those of a single-lane chip |
 | Toolchain | `tools/emuasm.py` assembler and disassembler, `tools/emu_host.py` host driver, `firmware/*.s` |
-| Size | 28,089 cells after synthesis, 47 % of the 1724 x 711 um 8x4 die; timing target 10 MHz |
+| Size | 63.6 % of the 1724 x 711 um 8x4 die after place-and-route (42,085 cells); timing target 10 MHz |
 | Verification | 17 SystemVerilog / Verilog testbenches and 8 cocotb tests, on RTL and on gates, in CI |
 
 ## 2. Related work
@@ -110,7 +110,7 @@ The chip is four copies of that core (`src/project.v`), plus a small amount of l
   and after reset lane 0 owns every pin. All earlier tests run unchanged on the four-lane chip.
 
 Sizing: lanes 1-3 have 64-word memories, which holds every protocol written so far (the largest, I2C, is 63 words),
-and all FIFOs are 16 bytes so the host can queue a whole frame. Synthesis puts the four lanes at 47 % of the die.
+and all FIFOs are 16 bytes so the host can queue a whole frame. The routed design uses 63.6 % of the die. A version with 128-word memories in every lane does not fit: global placement would need 100.8 % of the die.
 
 The instruction encodings are in the datasheet (`docs/info.md`) and in `src/emu_core.v`.
 

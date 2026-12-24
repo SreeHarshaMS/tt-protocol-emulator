@@ -138,7 +138,7 @@ The firmware is also checked on gates, in two ways:
 | Flow | Netlist | Tests | Result |
 |---|---|---|---|
 | `bash dv/synth_gl.sh` (WSL), then `.\run_all.ps1 -Gates` | Yosys, mapped to IHP SG13CMOS5L cells (models built from the liberty file) | all 13 core and top testbenches: every firmware with its full protocol model, and the four-lane test | all pass |
-| GitHub `gl_test` (`make GATES=yes` in `test/`) | the routed netlist from the `gds` job, official IHP cell models | the 8 cocotb tests | pass locally on the Yosys netlist |
+| GitHub `gl_test` (`make GATES=yes` in `test/`) | the routed netlist from the `gds` job, official IHP cell models | the 8 cocotb tests | pass in CI, and locally on the Yosys netlist |
 
 Under `GL` the testbenches skip what only exists in RTL: the 7 assertions in `tb_top` that probe core
 internals and the `pc` check in `tb_core_jmp` (its pin and halt checks stay). A netlist has no parameters,
@@ -158,11 +158,11 @@ on first run). It uses Yosys's built-in Verilog reader, like the Tiny Tapeout fl
 | Cells | 28,089 |
 | Cell area | 575,778 um^2 after synthesis, 47.0% of the 8x4 die (1724 x 711 um = 1.225 mm^2) |
 | Flip-flops | 6,911: 5,120 program memory (128 + 3 x 64 words), 1,024 in the eight 16-byte FIFOs, 767 registers |
-| After place-and-route (CI, 8x4) | not yet measured for the four-lane design |
+| After place-and-route (CI, 8x4) | 63.6% utilisation, 42,085 cells (incl. 13,404 buffers and 7,033 delay cells); precheck and gate-level test pass |
 
 The single-lane design (9,625 cells after synthesis) routed at 20.0% utilisation, so 80% of the die was fill. The
-four lanes use much more of that space: an estimated 60% after clock-tree and hold buffers, still to be confirmed
-by the CI build (placement density target 70% in `src/config.json`).
+four lanes route at 63.6% (placement density target 70% in `src/config.json`). A version with 128-word memories in
+every lane was also built: it does not fit, because global placement would need 100.8% of the die.
 
 The 64-word v1, the 128-word v2 with the CRC unit and the single-lane 8x4 build all passed the full GitHub flow:
 `gds` (place-and-route and timing at 10 MHz), `precheck`, `gl_test` and `test`. 3D layout of the latest build on
@@ -171,9 +171,8 @@ the main branch: https://sreeharshams.github.io/tt-protocol-emulator
 ## What is still needed before submission
 
 1. Fill in the author's part of "How AI tools were used" in `docs/WRITEUP.md`.
-2. Check the four-lane layout in CI (place-and-route at about 60% utilisation) before it goes to the main branch.
-3. Submit the repository link through the competition form (it opens closer to 18 Jan 2027).
-4. Optional: functional coverage, formal checks, a demo on the Tiny Tapeout board.
+2. Submit the repository link through the competition form (it opens closer to 18 Jan 2027).
+3. Optional: functional coverage, formal checks, a demo on the Tiny Tapeout board.
 
 ## Known limits
 
