@@ -30,7 +30,7 @@ module tt_um_sreeharshams_protocol_emulator (
     input  wire       clk,      // clock
     input  wire       rst_n     // reset_n - low to reset
 );
-  localparam LANE_MEM_AW = 6;   // program memory of lanes 1-3: 2^LANE_MEM_AW words (lane 0 always 128)
+  localparam LANE_MEM_AW = 7;   // program memory of lanes 1-3: 2^LANE_MEM_AW words (lane 0 always 128)
   localparam FIFO_AW     = 4;   // FIFOs: 2^FIFO_AW bytes each
 
   wire [3:0]  run, link, rx_empty, tx_full, halted, pump, l_tx_wr, l_rx_rd;
