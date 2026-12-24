@@ -17,9 +17,13 @@ import emu_host  # noqa: E402
 
 
 class FakeChip:
+    """Lane 0 is modelled in full (FIFOs of DEPTH bytes, run bit, a fake firmware); the other lanes and
+    the chip-wide commands are recorded so the tests can check the bytes sent."""
+    DEPTH = 4
+
     def __init__(self, firmware):
         self.mem = [0] * 128
-        self.tx, self.rx = [], []           # host -> core, core -> host
+        self.tx, self.rx = [], []           # host -> core, core -> host (lane 0)
         self.running = False
         self.firmware = firmware
         self.log = []
@@ -27,20 +31,25 @@ class FakeChip:
     def __call__(self, data):
         data = bytes(data)
         self.log.append(data)
-        cmd = data[0]
-        st = (self.running << 2) | ((not self.rx) << 1) | (len(self.tx) >= 4)
+        cmd, lane = data[0] & 0x0F, data[0] >> 4
+        st = (self.running << 2) | ((not self.rx) << 1) | (len(self.tx) >= self.DEPTH)
         out = bytearray(len(data))
-        if cmd == 0x01:
-            self.mem[data[1] & 0x7F] = (data[2] << 8) | data[3]
-        elif cmd == 0x02:
-            self.running = bool(data[1] & 1)
-        elif cmd == 0x03:
-            assert len(self.tx) < 4, "push into a full TX FIFO"
-            self.tx.append(data[1])
-        elif cmd == 0x04:
-            out[1] = self.rx.pop(0) if self.rx else 0
+        if lane == 0:
+            if cmd == 0x01:
+                self.mem[data[1] & 0x7F] = (data[2] << 8) | data[3]
+            elif cmd == 0x02:
+                self.running = bool(data[1] & 1)
+            elif cmd == 0x03:
+                assert len(self.tx) < self.DEPTH, "push into a full TX FIFO"
+                self.tx.append(data[1])
+            elif cmd == 0x04:
+                out[1] = self.rx.pop(0) if self.rx else 0
+            elif cmd == 0x05:
+                out[1] = st
+            elif cmd == 0x07:
+                self.running = bool(data[1] & 1)
         elif cmd == 0x05:
-            out[1] = st
+            out[1] = 0x02                   # other lanes: idle, RX empty
         if self.running:
             self.firmware(self)
         return bytes(out)
@@ -89,6 +98,22 @@ def test():
         c = FakeChip(lambda ch: ch.tx.clear())
         call(emu_host.Emulator(c))
         check(name, [t[1] for t in c.log if t[0] == 0x03], want)
+
+    # lanes and chip-wide settings: the exact command bytes (the same ones tb_lanes.sv sends)
+    c = FakeChip(lambda ch: None)
+    e = emu_host.Emulator(c)
+    e.set_pin_owners([0, 0, 0, 0, 1, 1, 2, 3])
+    e.lane(2).set_offset(6)
+    e.set_links(0b0010)
+    e.run_lanes(0b1111)
+    e.lane(1).push(0x5A)
+    check("lane and chip-wide commands", c.log, [bytes([0x06, 0xE5, 0x00]), bytes([0x29, 6]), bytes([0x08, 2]),
+                                                 bytes([0x07, 0x0F]), bytes([0x15, 0]), bytes([0x13, 0x5A])])
+    try:
+        e.lane(1).load_source("nop\n" * 70, words=128)
+        check("70 words refused on a 64-word lane", "accepted", "ValueError")
+    except ValueError:
+        check("70 words refused on a 64-word lane", "ValueError", "ValueError")
 
     # CAN: ID 0x123, one byte 0x45 -> 27 raw bits = chunks of 8, 8, 8, 3
     cmds = emu_host.can_commands(0x123, [0x45])

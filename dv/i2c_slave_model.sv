@@ -1,21 +1,34 @@
 `timescale 1ns/1ps
 // Behavioural I2C slave (testbench only) at address ADDR.
 // Stores the byte written to it in mem and returns 3C, C3, 3C, ... on reads.
+// STRETCH_NS > 0: clock stretching. After every falling SCL edge of a transfer addressed to it, the slave
+// holds SCL low for STRETCH_NS (through slv_scl_oe); the master must wait. n_stretch counts the stretches.
 module i2c_slave_model #(
-  parameter logic [6:0] ADDR = 7'h50
+  parameter logic [6:0] ADDR = 7'h50,
+  parameter int STRETCH_NS = 0
 ) (
   input  logic       scl_line,
   input  logic       sda_line,
   output logic       slv_sda_oe,
-  output logic [7:0] mem
+  output logic [7:0] mem,
+  output logic       slv_scl_oe
 );
+  int n_stretch = 0;
   int         mode = 0, cnt = 0;
   logic       rw, mnack;
   logic [7:0] sh, txb;
 
   initial begin
     slv_sda_oe = 1'b0;
+    slv_scl_oe = 1'b0;
     mem        = 8'h00;
+  end
+
+  always @(negedge scl_line) if (STRETCH_NS > 0 && mode != 0) begin
+    slv_scl_oe = 1'b1;
+    n_stretch++;
+    #(STRETCH_NS);
+    slv_scl_oe = 1'b0;
   end
 
   always @(negedge sda_line) if (scl_line) begin mode = 1; cnt = 0; sh = 0; slv_sda_oe = 0; end

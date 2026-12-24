@@ -113,25 +113,25 @@ module tb_top;
 `ifndef GL   // these probe RTL internals that do not exist in the gate-level netlist
   // ---- invariants of the core and host port, checked on every clock
   a_stopped_pc: assert property (@(posedge clk) disable iff (!rst_n)
-      !dut.u_core.run |=> $stable(dut.u_core.pc))
+      !dut.g_lane[0].u_core.run |=> $stable(dut.g_lane[0].u_core.pc))
     else begin errors++; $display("FAIL: assertion a_stopped_pc at %0t", $time); end
   a_halt_sticky: assert property (@(posedge clk) disable iff (!rst_n)
-      dut.u_core.halted |=> dut.u_core.halted)
+      dut.g_lane[0].u_core.halted |=> dut.g_lane[0].u_core.halted)
     else begin errors++; $display("FAIL: assertion a_halt_sticky at %0t", $time); end
   a_wait_op: assert property (@(posedge clk) disable iff (!rst_n)
-      dut.u_core.wait_active |-> dut.u_core.op == 4'h2)
+      dut.g_lane[0].u_core.wait_active |-> dut.g_lane[0].u_core.op == 4'h2)
     else begin errors++; $display("FAIL: assertion a_wait_op at %0t", $time); end
   a_rx_no_overflow: assert property (@(posedge clk) disable iff (!rst_n)
-      dut.u_core.rx_push |-> !dut.u_core.rx_full)
+      dut.g_lane[0].u_core.rx_push |-> !dut.g_lane[0].u_core.rx_full)
     else begin errors++; $display("FAIL: assertion a_rx_no_overflow at %0t", $time); end
   a_tx_no_underflow: assert property (@(posedge clk) disable iff (!rst_n)
-      dut.u_core.tx_pop |-> !dut.u_core.tx_empty)
+      dut.g_lane[0].u_core.tx_pop |-> !dut.g_lane[0].u_core.tx_empty)
     else begin errors++; $display("FAIL: assertion a_tx_no_underflow at %0t", $time); end
   a_fifo_sane: assert property (@(posedge clk) disable iff (!rst_n)
-      !(dut.u_core.tx_full && dut.u_core.tx_empty) && !(dut.u_core.rx_full && dut.u_core.rx_empty))
+      !(dut.g_lane[0].u_core.tx_full && dut.g_lane[0].u_core.tx_empty) && !(dut.g_lane[0].u_core.rx_full && dut.g_lane[0].u_core.rx_empty))
     else begin errors++; $display("FAIL: assertion a_fifo_sane at %0t", $time); end
   a_host_push_room: assert property (@(posedge clk) disable iff (!rst_n)
-      dut.u_host.tx_wr |-> !dut.u_core.tx_full)
+      dut.g_lane[0].u_core.tx_wr |-> !dut.g_lane[0].u_core.tx_full)
     else begin errors++; $display("FAIL: assertion a_host_push_room at %0t (byte would be dropped)", $time); end
 `endif
 

@@ -3,7 +3,7 @@ project:
   title:        "Programmable protocol emulator"      # Project title
   author:       "SreeHarshaMS"      # Your name
   discord:      ""      # Your discord username, for communication and automatically assigning you a Tapeout role (optional)
-  description:  "Programmable pin-I/O core with a CRC unit that runs UART, SPI, I2C, JTAG, SWD and CAN as firmware, loaded over SPI"      # One line description of what your project does
+  description:  "Four programmable pin-I/O lanes that run UART, SPI, I2C, JTAG, SWD, CAN and WS2812 as firmware, four at a time, loaded over SPI"      # One line description of what your project does
   language:     "Verilog" # other examples include SystemVerilog, Amaranth, VHDL, etc
   clock_hz:     10000000       # Clock frequency in Hz (or 0 if not applicable)
 
@@ -37,13 +37,13 @@ pinout:
 
   # Outputs
   uo[0]: "HOST_SDO"
-  uo[1]: "HALTED"
-  uo[2]: "RX_EMPTY"
-  uo[3]: "TX_FULL"
-  uo[4]: "RUN"
-  uo[5]: ""
-  uo[6]: ""
-  uo[7]: ""
+  uo[1]: "LANE0_HALTED"
+  uo[2]: "LANE0_RX_EMPTY"
+  uo[3]: "LANE0_TX_FULL"
+  uo[4]: "LANE0_RUN"
+  uo[5]: "LANE1_RX_EMPTY"
+  uo[6]: "LANE2_RX_EMPTY"
+  uo[7]: "LANE3_RX_EMPTY"
 
   # Bidirectional pins
   uio[0]: "PIN0 (UART TX / SPI SCK / SCL / TCK / SWCLK / CAN TX)"

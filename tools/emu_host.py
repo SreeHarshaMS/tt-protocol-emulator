@@ -18,6 +18,17 @@ Example (MicroPython, 10 MHz chip clock, SCK 1 MHz):
     emu.load_source(open("uart_tx.s").read(), B=16)
     emu.write(b"Hello")                              # appears on uio[0] at 625 kbaud
 
+The chip has four lanes. Emulator(xfer) talks to lane 0; emu.lane(k) returns the same API for lane k.
+Chip-wide settings: set_pin_owners(), set_links(), run_lanes(), chip_status(); per lane: set_offset().
+Example: lane 0 sends UART on pin 0 and lane 1 receives it on the same pin (on-chip self-test):
+
+    rx = emu.lane(1)
+    emu.load_source(open("uart_tx.s").read(), start=False)
+    rx.load_source(open("uart_rx.s").read(), start=False)
+    rx.set_offset(7)                                 # lane 1's pin 1 is physical pin 0
+    emu.run_lanes(0b0011)
+    emu.write(b"hi"); assert rx.read(2) == b"hi"
+
 The protocol helpers follow the host commands in each firmware source's header (firmware/*.s).
 Not yet run against silicon: the command sequences are the ones the cocotb tests drive on the RTL
 and on the routed netlist (test/test.py).
@@ -26,6 +37,7 @@ and on the routed netlist (test/test.py).
 import time
 
 CMD_WRITE, CMD_RUN, CMD_PUSH, CMD_POP, CMD_STATUS = 0x01, 0x02, 0x03, 0x04, 0x05
+CMD_OWNERS, CMD_RUN_ALL, CMD_LINKS, CMD_OFFSET, CMD_CHIP_STATUS = 0x06, 0x07, 0x08, 0x09, 0x0A
 ST_TX_FULL, ST_RX_EMPTY, ST_RUN, ST_HALTED = 0x01, 0x02, 0x04, 0x08
 
 
@@ -34,19 +46,52 @@ class EmuTimeout(Exception):
 
 
 class Emulator:
-    def __init__(self, xfer, timeout=1.0):
+    def __init__(self, xfer, timeout=1.0, lane=0):
         self.xfer = xfer
         self.timeout = timeout
+        self.lane_no = lane & 3
 
-    # ---- host port commands
+    def lane(self, k):
+        """The same driver for lane k (0..3), sharing the transport."""
+        return Emulator(self.xfer, self.timeout, k)
+
+    def _cmd(self, cmd):
+        return (self.lane_no << 4) | cmd
+
+    # ---- host port commands (this lane)
     def status(self):
-        return self.xfer(bytes([CMD_STATUS, 0]))[1]
+        return self.xfer(bytes([self._cmd(CMD_STATUS), 0]))[1]
 
     def write_word(self, addr, word):
-        self.xfer(bytes([CMD_WRITE, addr & 0x7F, (word >> 8) & 0xFF, word & 0xFF]))
+        self.xfer(bytes([self._cmd(CMD_WRITE), addr & 0x7F, (word >> 8) & 0xFF, word & 0xFF]))
 
     def run(self, on=True):
-        self.xfer(bytes([CMD_RUN, 1 if on else 0]))
+        self.xfer(bytes([self._cmd(CMD_RUN), 1 if on else 0]))
+
+    def set_offset(self, base):
+        """This lane's pin i becomes physical pin (i + base) mod 8."""
+        self.xfer(bytes([self._cmd(CMD_OFFSET), base & 7]))
+
+    # ---- chip-wide settings
+    def set_pin_owners(self, owners):
+        """owners[p] = the lane that drives physical pin p (8 entries). Every lane can read every pin."""
+        v = 0
+        for p, k in enumerate(owners):
+            v |= (k & 3) << (2 * p)
+        self.xfer(bytes([CMD_OWNERS, v >> 8, v & 0xFF]))
+
+    def set_links(self, mask):
+        """Bit k set: lane k's received bytes go to lane (k+1)%4's TX FIFO instead of the host."""
+        self.xfer(bytes([CMD_LINKS, mask & 0xF]))
+
+    def run_lanes(self, mask):
+        """Set the run bits of all four lanes on the same clock."""
+        self.xfer(bytes([CMD_RUN_ALL, mask & 0xF]))
+
+    def chip_status(self):
+        """Returns (rx_empty bits, halted bits), one bit per lane."""
+        v = self.xfer(bytes([CMD_CHIP_STATUS, 0]))[1]
+        return v >> 4, v & 0xF
 
     def load(self, words, start=True):
         """Stop the core, write the program (all words given, so old code is overwritten), start it.
@@ -57,10 +102,12 @@ class Emulator:
         if start:
             self.run(True)
 
-    def load_source(self, text, words=64, **params):
+    def load_source(self, text, words=64, start=True, **params):
         import emuasm
-        image, _ = emuasm.assemble(text, params, words)
-        self.load(image)
+        image, n = emuasm.assemble(text, params, words)
+        if self.lane_no and n > 64:
+            raise ValueError("lanes 1-3 hold 64 words")
+        self.load(image[:64] if self.lane_no else image, start)
 
     def _wait(self, cond):
         t0 = time.time()
@@ -73,11 +120,11 @@ class Emulator:
 
     def push(self, b):
         self._wait(lambda st: not st & ST_TX_FULL)
-        self.xfer(bytes([CMD_PUSH, b & 0xFF]))
+        self.xfer(bytes([self._cmd(CMD_PUSH), b & 0xFF]))
 
     def pop(self):
         self._wait(lambda st: not st & ST_RX_EMPTY)
-        return self.xfer(bytes([CMD_POP, 0]))[1]
+        return self.xfer(bytes([self._cmd(CMD_POP), 0]))[1]
 
     def write(self, data):
         for b in data:

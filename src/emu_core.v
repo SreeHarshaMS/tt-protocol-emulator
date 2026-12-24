@@ -7,8 +7,10 @@
 `timescale 1ns / 1ps
 
 // Programmable pin-I/O core: runs firmware that bit-bangs protocols with cycle-exact timing.
-// Program memory (128 words) is written through prog_* (any time, normally while run = 0). The host talks
-// to the firmware through a TX FIFO (host -> core, read by PULL) and an RX FIFO (core -> host, by PUSH).
+// Program memory (2^MEM_AW words, 128 by default) is written through prog_* (any time, normally while
+// run = 0); addresses wrap inside it. The host talks to the firmware through a TX FIFO (host -> core,
+// read by PULL) and an RX FIFO (core -> host, written by PUSH), 2^FIFO_AW bytes each.
+// The chip top level (project.v) instantiates four of these as lanes.
 //
 // 16-bit instructions, [15:12] = opcode (encoders live in dv/emu_isa_pkg.sv):
 //   SET   pin,val     [3] val, [2:0] pin              drive the output register of a pin
@@ -34,7 +36,9 @@
 // CRC unit: MSB-first, width 1..16, any polynomial: fb = crc[width-1] ^ bit, crc = (crc << 1) ^ (fb ? poly : 0).
 module emu_core #(
     parameter [7:0] PIN_OUT_RESET = 8'hFF,
-    parameter [7:0] PIN_OE_RESET  = 8'h00
+    parameter [7:0] PIN_OE_RESET  = 8'h00,
+    parameter       MEM_AW        = 7,      // program memory = 2^MEM_AW words (at most 128)
+    parameter       FIFO_AW       = 2       // TX and RX FIFOs = 2^FIFO_AW bytes each
 ) (
     input  wire        clk,
     input  wire        rst_n,
@@ -73,7 +77,7 @@ module emu_core #(
   localparam [3:0] OP_CRC   = 4'hE;
   localparam [3:0] OP_HALT  = 4'hF;
 
-  (* ram_style = "registers" *) reg [15:0] prog_mem[0:127];
+  (* ram_style = "registers" *) reg [15:0] prog_mem[0:(1<<MEM_AW)-1];
   reg [6:0]  pc;
   reg [7:0]  x, y, osr, isr;
   reg [11:0] wait_cnt;
@@ -82,7 +86,7 @@ module emu_core #(
   reg [15:0] crc, poly;
   reg [3:0]  crc_w;  // CRC width - 1
 
-  wire [15:0] instr = prog_mem[pc];
+  wire [15:0] instr = prog_mem[pc[MEM_AW-1:0]];
   wire [3:0]  op    = instr[15:12];
   wire [2:0]  pin   = instr[2:0];
   wire        flag  = instr[3];
@@ -128,19 +132,20 @@ module emu_core #(
     endcase
   end
 
-  sync_fifo #(.WIDTH(8), .DEPTH_LOG2(2)) u_tx_fifo (
+  sync_fifo #(.WIDTH(8), .DEPTH_LOG2(FIFO_AW)) u_tx_fifo (
       .clk(clk), .rst_n(rst_n),
       .wr(tx_wr), .wdata(tx_wdata), .full(tx_full),
       .rd(tx_pop), .rdata(tx_rdata), .empty(tx_empty));
 
-  sync_fifo #(.WIDTH(8), .DEPTH_LOG2(2)) u_rx_fifo (
+  sync_fifo #(.WIDTH(8), .DEPTH_LOG2(FIFO_AW)) u_rx_fifo (
       .clk(clk), .rst_n(rst_n),
       .wr(rx_push), .wdata(isr), .full(rx_full),
       .rd(rx_rd), .rdata(rx_rdata), .empty(rx_empty));
 
   always @(posedge clk) begin
-    if (prog_we) prog_mem[prog_addr] <= prog_data;
+    if (prog_we) prog_mem[prog_addr[MEM_AW-1:0]] <= prog_data;
   end
+  wire _unused_addr = &{1'b0, prog_addr};   // upper address bits are ignored in a smaller memory
 
   always @(posedge clk) begin
     pin_meta <= pin_in;
@@ -253,6 +258,7 @@ module emu_core #(
             if (!rx_full) pc <= pc + 7'd1;
           end
           OP_HALT: halted <= 1'b1;
+          OP_NOP:  pc <= pc + 7'd1;
           default: pc <= pc + 7'd1;
         endcase
       end

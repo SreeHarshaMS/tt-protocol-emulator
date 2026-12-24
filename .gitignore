@@ -25,3 +25,4 @@ tt_submission/
 dv/gl/
 test/gate_level_netlist.v
 dv/ws2812_*.hex
+dv/lanes_*.hex

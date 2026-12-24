@@ -29,7 +29,8 @@ module tb ();
   reg        can_loop;
   wire [7:0] pads   = (uio_oe & uio_out) | ~uio_oe;
   wire [7:0] uio_in = pads & ext_in & ~{6'b0, can_loop & ~pads[0], 1'b0};
-  wire       pin0   = uio_out[0];   // single-bit handle for edge triggers
+  wire       pin0   = uio_out[0];   // single-bit handles for edge triggers
+  wire       pin3   = pads[3];
   initial begin
     ext_in   = 8'hFF;
     can_loop = 1'b0;

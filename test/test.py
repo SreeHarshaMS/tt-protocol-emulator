@@ -13,6 +13,9 @@
 #                  the core), every TX edge on the bit grid, ACK slot, unacknowledged frame reported
 #   test_ws2812    the WS2812 LED driver, a protocol written only in assembly: pulse widths, bit
 #                  periods and the decoded colour bytes
+#   test_lanes     the four-lane features: on-chip loopback self-test (lane 1 receives lane 0's UART on the
+#                  same pin), a bridge without the host (lane 1 linked into lane 2 on pin 3), and two lanes
+#                  in lockstep driving a differential pair (complementary on every clock)
 #   test_assembler tools/test_emuasm.py: the firmware sources assemble to exactly the images the
 #                  SystemVerilog generator built and the dv/ testbenches verified; tools/test_emu_host.py
 #
@@ -68,21 +71,21 @@ async def frame(dut, data):
     return rx
 
 
-async def status(dut):
-    return await frame(dut, [0x05, 0x00])
+async def status(dut, lane=0):
+    return await frame(dut, [(lane << 4) | 0x05, 0x00])
 
 
-async def push(dut, b):
-    while (await status(dut)) & 0x01:          # TX FIFO full
+async def push(dut, b, lane=0):
+    while (await status(dut, lane)) & 0x01:    # TX FIFO full
         pass
-    await frame(dut, [0x03, b & 0xFF])
+    await frame(dut, [(lane << 4) | 0x03, b & 0xFF])
 
 
-async def pop(dut, limit=200):
+async def pop(dut, limit=200, lane=0):
     for _ in range(limit):
-        if not (await status(dut)) & 0x02:     # RX FIFO not empty
-            return await frame(dut, [0x04, 0x00])
-    raise AssertionError("RX FIFO stayed empty")
+        if not (await status(dut, lane)) & 0x02:   # RX FIFO not empty
+            return await frame(dut, [(lane << 4) | 0x04, 0x00])
+    raise AssertionError(f"lane {lane} RX FIFO stayed empty")
 
 
 async def start(dut):
@@ -97,13 +100,14 @@ async def start(dut):
     await ClockCycles(dut.clk, 10)
 
 
-async def load_fw(dut, name, **params):
+async def load_fw(dut, name, lane=0, run=True, **params):
     src = open(os.path.join(ROOT, "firmware", name + ".s")).read()
     words, n = emuasm.assemble(src, params, 64)
-    dut._log.info(f"{name}.s {params or ''}: {n} words")
-    for addr, word in enumerate(words):
-        await frame(dut, [0x01, addr, word >> 8, word & 0xFF])
-    await frame(dut, [0x02, 0x01])  # run
+    dut._log.info(f"{name}.s {params or ''} -> lane {lane}: {n} words")
+    for addr, word in enumerate(words[:n]):
+        await frame(dut, [(lane << 4) | 0x01, addr, word >> 8, word & 0xFF])
+    if run:
+        await frame(dut, [(lane << 4) | 0x02, 0x01])
 
 
 def now():
@@ -112,9 +116,10 @@ def now():
 
 
 async def wait_until(cycle):
-    dt = (cycle - now()) * CLK_NS
+    # integer picoseconds: float nanoseconds can land on values the simulator cannot represent
+    dt = round(cycle * CLK_NS * 1000) - round(get_sim_time("ps"))
     if dt > 0:
-        await Timer(dt, unit="ns")
+        await Timer(dt, unit="ps")
 
 
 def set_pin(dut, pin, level):
@@ -447,3 +452,86 @@ async def test_assembler(dut):
     and the host driver against a model of the host port."""
     assert test_emuasm.check_all(log=dut._log.info) == 0
     assert test_emu_host.test() == 0
+
+
+# ---------------------------------------------------------------------------------------------
+# Four lanes: command byte = {lane, cmd}; 06 owners, 07 run mask, 08 links, x9 pin offset
+
+def pad(dut, p):
+    return (int(dut.pads.value) >> p) & 1
+
+
+@cocotb.test()
+async def test_lanes(dut):
+    await start(dut)
+
+    # 1. on-chip loopback self-test: lane 1's pin 1 is physical pin 0 (offset 7), where lane 0 transmits
+    await load_fw(dut, "uart_tx", lane=0, run=False, B=UART_BIT)
+    await load_fw(dut, "uart_rx", lane=1, run=False, B=UART_BIT)
+    await frame(dut, [0x19, 7])
+    await frame(dut, [0x07, 0x03])                  # start lanes 0 and 1 together
+    for b in [0x5A, 0x00, 0xFF, random.randrange(256)]:
+        await push(dut, b, lane=0)
+        r = await pop(dut, lane=1)
+        assert r == b, f"loopback: lane 1 got {r:02x}, lane 0 sent {b:02x}"
+    dut._log.info("lanes: loopback self-test ok")
+
+    # 2. bridge without the host: lane 1 -> link -> lane 2 UART TX on pin 3
+    await load_fw(dut, "uart_tx", lane=2, run=False, B=UART_BIT)
+    await frame(dut, [0x29, 3])                     # lane 2 on pin 3
+    await frame(dut, [0x06, 0x00, 0x80])            # pin 3 driven by lane 2
+    await frame(dut, [0x08, 0x02])                  # link lane 1 -> lane 2
+    got = []
+
+    async def rx3():
+        while True:
+            await FallingEdge(dut.pin3)
+            t0 = now()
+            b = 0
+            for i in range(8):
+                await wait_until(t0 + (i + 1.5) * UART_BIT)
+                b |= pad(dut, 3) << i
+            await wait_until(t0 + 9.5 * UART_BIT)
+            assert pad(dut, 3) == 1, "bridge: stop bit is 0"
+            got.append(b)
+
+    rx = cocotb.start_soon(rx3())
+    await frame(dut, [0x07, 0x07])
+    data = [random.randrange(256) for _ in range(5)]
+    for b in data:
+        await push(dut, b, lane=0)
+    await frame(dut, [0x23, 0xEE])                  # host push into the linked lane: dropped
+    assert await frame(dut, [0x14, 0x00]) == 0      # pop of the linked lane returns 00
+    await ClockCycles(dut.clk, 30 * UART_BIT)
+    rx.cancel()
+    assert got == data, f"bridge sent {[hex(x) for x in got]}, want {[hex(x) for x in data]}"
+    dut._log.info("lanes: bridge lane 0 -> 1 -> 2 ok, host push into the linked lane dropped")
+
+    # 3. lockstep differential pair on pins 4 / 5
+    dut.rst_n.value = 0
+    await ClockCycles(dut.clk, 5)
+    dut.rst_n.value = 1
+    await ClockCycles(dut.clk, 5)
+    await load_fw(dut, "uart_tx", lane=0, run=False, B=UART_BIT, INV=0)
+    await load_fw(dut, "uart_tx", lane=1, run=False, B=UART_BIT, INV=1)
+    await frame(dut, [0x09, 4])
+    await frame(dut, [0x19, 5])
+    await frame(dut, [0x06, 0x04, 0x00])            # pin 4 lane 0, pin 5 lane 1
+    pair = [random.randrange(256) for _ in range(4)]
+    for b in pair:
+        await push(dut, b, lane=0)
+        await push(dut, ~b & 0xFF, lane=1)
+    await frame(dut, [0x07, 0x03])
+    edges, both, last = 0, 0, None
+    for _ in range(4 * 10 * UART_BIT + 60):
+        await RisingEdge(dut.clk)
+        oe = int(dut.uio_oe.value)
+        assert ((oe >> 4) & 1) == ((oe >> 5) & 1), "pin 4/5 output enables differ"
+        if (oe >> 4) & 3 == 3:
+            both += 1
+            a, c = pad(dut, 4), pad(dut, 5)
+            assert a != c, f"pins 4/5 equal ({a}) at {now():.0f}"
+            edges += (last is not None and a != last)
+            last = a
+    assert edges >= 10, f"only {edges} edges on the pair"
+    dut._log.info(f"lanes: differential pair complementary on {both} clocks, {edges} edges")

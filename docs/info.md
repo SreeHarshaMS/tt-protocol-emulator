@@ -1,32 +1,41 @@
 ## How it works
 
-The programmable protocol emulator is a tiny processor whose only job is to move bits on eight pins with
-cycle-exact timing. Serial protocols are **firmware, not fixed logic**: UART (TX and RX), SPI, I2C, JTAG,
-SWD and CAN all run on the same core and the same pins, and new protocols can be loaded after fabrication.
+The programmable protocol emulator has four small processors (lanes) whose only job is to move bits on
+eight pins with cycle-exact timing. Serial protocols are **firmware, not fixed logic**: UART (TX and RX), SPI,
+I2C, JTAG, SWD, CAN and WS2812 run on the same lanes and the same pins, and new protocols can be loaded after
+fabrication. Up to four protocols run at the same time, one per lane.
 
 ### Block diagram
 
 ```
-                 +-----------+   write    +--------------------------+
- ui[0] SDI  ---> |           | ---------> | program memory 128 x 16  |
- ui[1] SCK  ---> |  host_if  |            +------------+-------------+
- ui[2] CS_N ---> | SPI slave |                         | instr
- uo[0] SDO  <--- |           |   push     +------------v-------------+       +-------------+
-                 |           | ---------> | TX FIFO 4x8 -> PULL      |       |             |
-                 |           |   pop      |                          | <---> | uio[7:0]    |
-                 |           | <--------- | RX FIFO 4x8 <- PUSH      |       | 8 pins:     |
-                 |           |   run      |  emu_core                |       | out, oe,    |
-                 +-----------+ ---------> |  PC, X, Y, OSR, ISR,     |       | 2-FF sync'd |
-                                          |  WAIT counter, CRC unit  |       | input       |
- uo[1..4] HALTED, RX_EMPTY, TX_FULL, RUN  +--------------------------+       +-------------+
+                 +-----------+          +-------------------------------+
+ ui[0] SDI  ---> |           | -------> | lane 0: program memory 128x16 |   pin offset   +-----------+
+ ui[1] SCK  ---> |  host_if  |          |  TX FIFO 16 -> PULL           |  (rotate the   |  owner    |
+ ui[2] CS_N ---> | SPI slave |          |  RX FIFO 16 <- PUSH           |   lane's pins) |  map:     | <---> uio[7:0]
+ uo[0] SDO  <--- |           |          |  PC, X, Y, OSR, ISR, CRC unit | <------------> |  which    |
+                 | config:   |          +-------------------------------+                |  lane     |
+                 |  run mask |          | lane 1 (64 words) ...         | <------------> |  drives   |
+                 |  owners   |          | lane 2 (64 words) ...         | <------------> |  each pin |
+                 |  offsets  |          | lane 3 (64 words) ...         | <------------> |           |
+                 |  links    |          +-------------------------------+                +-----------+
+                 +-----------+            link k: lane k's RX stream -> lane k+1's TX FIFO
+ uo[1..4] lane 0 HALTED, RX_EMPTY, TX_FULL, RUN       uo[5..7] RX_EMPTY of lanes 1..3
 ```
 
-- **Program memory:** 128 words of 16 bits, written through the host port.
+- **Lanes:** four complete engines (program memory, PC, X/Y, shift registers, CRC unit, FIFOs). They share
+  nothing that affects timing, so a lane's cycle-exact timing holds whatever the others do.
+- **Program memory:** lane 0 has 128 words of 16 bits, lanes 1-3 have 64 words each (every protocol in the
+  table below fits in 64), written through the host port.
+- **Pin offset:** a lane's pin `i` is physical pin `(i + offset) mod 8`, so the same program runs on any pins.
+- **Owner map:** each physical pin is driven by one lane (all lane 0 after reset). Every lane can read every
+  pin, so one lane can check another lane's output on the chip itself.
+- **Links:** a lane's received bytes can go straight into the next lane's TX FIFO, which turns two firmware
+  programs into a protocol bridge without the host.
 - **Timing:** every instruction takes exactly one clock, except `WAIT n` (n+1 clocks) and a `PULL` / `PUSH`
   that has to wait for the FIFO. Protocol timing is therefore set by the firmware, to the clock.
 - **Pins:** each of the eight `uio` pins has its own output register, output enable and a two-flip-flop
   synchronised input, so open-drain buses (I2C, SWD) and bidirectional lines work.
-- **FIFOs:** two 4-byte FIFOs connect the firmware to the host: `PULL` reads the TX FIFO, `PUSH` writes the RX FIFO.
+- **FIFOs:** each lane has two 16-byte FIFOs to the host: `PULL` reads the TX FIFO, `PUSH` writes the RX FIFO.
 - **CRC unit:** MSB first, any polynomial up to 16 bits (CRC-5 USB, CRC-8 SMBus, CRC-15 CAN, CRC-16 CCITT).
   `OUT` and `IN` can feed it the same bit at no extra cycles.
 
@@ -89,30 +98,42 @@ UART 625 kbaud (16 clocks per bit), JTAG TCK 1.67 MHz, CAN 250 kbit/s (40 clocks
 | `ui[1]` | in | host SPI SCK |
 | `ui[2]` | in | host SPI CS_N |
 | `uo[0]` | out | host SPI SDO |
-| `uo[1]` | out | HALTED: the firmware ran `HALT` |
-| `uo[2]` | out | RX_EMPTY: nothing for the host to pop |
-| `uo[3]` | out | TX_FULL: the host must not push |
-| `uo[4]` | out | RUN |
+| `uo[1]` | out | lane 0 HALTED: the firmware ran `HALT` |
+| `uo[2]` | out | lane 0 RX_EMPTY: nothing for the host to pop |
+| `uo[3]` | out | lane 0 TX_FULL: the host must not push |
+| `uo[4]` | out | lane 0 RUN |
+| `uo[7:5]` | out | RX_EMPTY of lanes 3, 2, 1 (low = a lane has data for the host) |
 | `uio[7:0]` | in/out | the eight emulator pins, controlled by the firmware |
 
-After reset all `uio` pins are inputs. Their output registers reset to `11111100`, so pins 0 and 1 drive
-low as soon as the firmware enables them, which the I2C firmware relies on.
+After reset all `uio` pins are inputs, owned by lane 0, and no lane runs. Each lane's output registers reset
+to `11111100` (in the lane's own pin numbering), so its pins 0 and 1 drive low as soon as the firmware enables
+them, which the I2C firmware relies on.
 
 ### Host port
 
 SPI mode 0, MSB first. SCK must be at most clk/4; the tests use clk/10 (1 MHz at a 10 MHz clock), which also
-leaves SDO time to settle. Each transaction is one CS_N low period, and the first byte is the command:
+leaves SDO time to settle. Each transaction is one CS_N low period. The first byte is the command
+`{0, 0, lane[1:0], cmd[3:0]}`; written in hex, `x` is the lane number (`0` to `3`):
 
 | Command | Then send | Effect |
 |---|---|---|
-| `01` | `aa hh ll` | write program word `hhll` at address `aa` (0 to 127) |
-| `02` | `rr` | `rr` bit 0 = run |
-| `03` | `dd` | push `dd` into the TX FIFO (check TX_FULL first) |
-| `04` | `00` | pop the RX FIFO; the byte comes out on SDO during the `00` (00 if empty) |
-| `05` | `00` | status on SDO during the `00`: bit 3 halted, bit 2 run, bit 1 rx_empty, bit 0 tx_full |
+| `x1` | `aa hh ll` | write program word `hhll` at address `aa` of lane x (0-127 for lane 0, 0-63 for lanes 1-3) |
+| `x2` | `rr` | `rr` bit 0 = run of lane x |
+| `x3` | `dd` | push `dd` into lane x's TX FIFO (check TX_FULL first) |
+| `x4` | `00` | pop lane x's RX FIFO; the byte comes out on SDO during the `00` (00 if empty or linked) |
+| `x5` | `00` | lane x status on SDO during the `00`: bit 3 halted, bit 2 run, bit 1 rx_empty, bit 0 tx_full |
+| `06` | `hh ll` | owner map: physical pin p is driven by lane `{hh,ll}[2p+1:2p]` |
+| `07` | `mm` | run bits of all lanes at once (`mm[3:0]`): lanes start on the same clock |
+| `08` | `mm` | links: bit k sends lane k's received bytes into lane (k+1) mod 4's TX FIFO |
+| `x9` | `bb` | pin offset of lane x: its pin i is physical pin (i + `bb`) mod 8 |
+| `0A` | `00` | chip status during the `00`: `{rx_empty[3:0], halted[3:0]}` |
 
-To load new firmware: send `02 00` (stop), pulse `rst_n` low (this resets the PC, pins and FIFOs but keeps
-the program memory), write the new words with `01`, then send `02 01`.
+With lane 0 the commands `01`-`05` are exactly those of a single-lane chip, and after reset only lane 0 owns
+pins, so lane-0-only software keeps working. A host push into a lane that a link feeds is dropped, and a pop
+from a linked lane returns `00`.
+
+To load new firmware: stop the lane (`x2 00`), pulse `rst_n` low if needed (this resets PCs, pins, FIFOs and
+the configuration but keeps the program memories), write the new words with `x1`, then start it.
 
 ### Quick test: UART transmitter
 
@@ -129,17 +150,27 @@ the program memory), write the new words with `01`, then send `02 01`.
 2. Send serial data at 625000 baud, 8N1, into `uio[1]`.
 3. When `uo[2]` RX_EMPTY goes low, send `04 00` to read the byte.
 
+### Quick test: four lanes checking each other (no external hardware)
+
+1. Load the UART transmitter into lane 0 (`01 ...`) and the UART receiver into lane 1 (`11 ...`).
+2. Send `19 07`: lane 1's pin 1 becomes physical pin 0, where lane 0 transmits.
+3. Send `07 03` to start both lanes on the same clock.
+4. Push bytes to lane 0 (`03 dd`) and pop them from lane 1 (`14 00`): they must match. This checks both
+   firmware programs and the pins on the chip itself.
+
 ### Toolchain
 
 The project repository has an assembly source for every protocol in `firmware/*.s`, the assembler
 `tools/emuasm.py` (`python tools/emuasm.py firmware/uart_tx.s -l` writes `uart_tx.hex`, one word per line, address 0
 first), and the host driver `tools/emu_host.py` for Python and MicroPython. The driver loads a program and has a helper
-for each protocol, for example `emu.load_source(open("ws2812.s").read())` followed by `emu.ws2812_show([(255, 0, 0)])`.
+for each protocol, for example `emu.load_source(open("ws2812.s").read())` followed by `emu.ws2812_show([(255, 0, 0)])`;
+`emu.lane(k)` gives the same interface for lane k, with `set_offset`, `set_pin_owners`, `set_links` and `run_lanes`
+for the four-lane features.
 
 ## External hardware
 
 - **Host:** a microcontroller (Raspberry Pi Pico, Arduino, ...) or a USB-SPI adapter on `ui[2:0]` / `uo[0]`.
-  The status outputs `uo[4:1]` can go to LEDs or to host inputs.
+  The status outputs `uo[7:1]` can go to LEDs or to host inputs.
 - **Device under test:** whatever the firmware talks to on `uio`: a USB-serial adapter, an SPI or I2C
   peripheral (I2C needs pull-ups on SCL and SDA), a JTAG or SWD target, a CAN transceiver (TX on
   `uio[0]`, RX on `uio[1]`), or a WS2812 LED strip (DIN on `uio[0]`).

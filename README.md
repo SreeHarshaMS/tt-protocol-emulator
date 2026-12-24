@@ -1,12 +1,14 @@
 # Programmable protocol emulator
 
-A small programmable pin-I/O core for the Jane Street open-source ASIC competition (IHP 130nm CMOS5L via
-Tiny Tapeout, up to 8x4 tiles, deadline 18 Jan 2027). Protocols are firmware, not fixed logic: UART (TX and RX), SPI,
-I2C, JTAG, SWD and CAN run on the same core and the same pins, and new ones can be loaded after fabrication:
-WS2812 LED control was added that way, in assembly only, with no change to the RTL.
+Four programmable pin-I/O lanes for the Jane Street open-source ASIC competition (IHP 130nm CMOS5L via
+Tiny Tapeout, 8x4 tiles, deadline 18 Jan 2027). Protocols are firmware, not fixed logic: UART (TX and RX), SPI,
+I2C, JTAG, SWD and CAN run on the same lanes and the same pins, and new ones can be loaded after fabrication:
+WS2812 LED control was added that way, in assembly only. Up to four protocols run at once, lanes can check each
+other's pins on the chip, and a link between two lanes makes a protocol bridge that runs without the host.
 
-**Read first:** [`docs/WRITEUP.md`](docs/WRITEUP.md) (architecture, toolchain, verification approach, AI use) and
-[`docs/info.md`](docs/info.md) (datasheet: pins, instruction encoding, bring-up).
+**Read first:** [`docs/WRITEUP.md`](docs/WRITEUP.md) (related work, architecture, toolchain, verification approach,
+AI use), [`docs/info.md`](docs/info.md) (datasheet: pins, instruction encoding, host commands, bring-up) and
+[`docs/REFERENCES.md`](docs/REFERENCES.md) (50 related IEEE papers).
 
 This folder is laid out as a Tiny Tapeout CMOS5L project (`src/`, `test/`, `docs/`, `info.yaml`,
 `.github/workflows/` from the template), plus a `dv/` folder with the full verification environment.
@@ -14,12 +16,13 @@ This folder is laid out as a Tiny Tapeout CMOS5L project (`src/`, `test/`, `docs
 ## Architecture
 
 ```
- host SPI (ui_in)  ->  host_if  -> program memory (128 x 16)
-                          |-----> TX FIFO (4 x 8) -> PULL
-                          '<----- RX FIFO (4 x 8) <- PUSH
- emu_core: PC, X/Y registers, OSR/ISR shift registers, CRC unit (width 1..16, any polynomial),
+ host SPI (ui_in)  ->  host_if  -> lane k program memory (lane 0: 128 x 16, lanes 1-3: 64 x 16)
+                          |-----> lane k TX FIFO (16 x 8) -> PULL
+                          '<----- lane k RX FIFO (16 x 8) <- PUSH
+ emu_core (one per lane): PC, X/Y registers, OSR/ISR shift registers, CRC unit (width 1..16, any polynomial),
            8 pins (out, oe, 2-FF synchronised in)
- tt_um_sreeharshams_protocol_emulator: host_if + emu_core on the Tiny Tapeout pins (uio[7:0] = emulator pins)
+ tt_um_sreeharshams_protocol_emulator: host_if + 4 lanes; per-lane pin offset, per-pin owner map,
+           links lane k -> lane k+1, run mask; uio[7:0] = the emulator pins
 ```
 
 ## Instruction set (16 bits, `[15:12]` opcode)
@@ -70,17 +73,24 @@ refills, takes exactly one bit time (the test fails on a single clock of error).
 
 ## Host interface (SPI slave, mode 0, SCK at most clk/4)
 
-One transaction per chip-select low period; the first byte is the command.
+One transaction per chip-select low period; the first byte is the command `{0, 0, lane[1:0], cmd[3:0]}`
+(`x` = lane number). With lane 0 the commands `01`-`05` are those of the single-lane design.
 
 | Command | Bytes | Effect |
 |---|---|---|
-| `01` | `aa hh ll` | write program word `hhll` at address `aa` |
-| `02` | `rr` | `rr[0]` = run |
-| `03` | `dd` | push `dd` into the TX FIFO |
-| `04` | `xx` | pop the RX FIFO; the data is shifted out during `xx` |
-| `05` | `xx` | status during `xx`: bit 3 halted, bit 2 run, bit 1 rx_empty, bit 0 tx_full |
+| `x1` | `aa hh ll` | write program word `hhll` at address `aa` of lane x |
+| `x2` | `rr` | run of lane x = `rr[0]` |
+| `x3` | `dd` | push `dd` into lane x's TX FIFO |
+| `x4` | `xx` | pop lane x's RX FIFO; the data is shifted out during `xx` (00 if empty or linked) |
+| `x5` | `xx` | lane x status during `xx`: bit 3 halted, bit 2 run, bit 1 rx_empty, bit 0 tx_full |
+| `06` | `hh ll` | owner map: pin p is driven by lane `{hh,ll}[2p+1:2p]` |
+| `07` | `mm` | run bits of all lanes at once (start on the same clock) |
+| `08` | `mm` | links: bit k sends lane k's received bytes into lane k+1's TX FIFO |
+| `x9` | `bb` | pin offset of lane x: its pin i is physical pin (i + bb) mod 8 |
+| `0A` | `xx` | chip status during `xx`: `{rx_empty[3:0], halted[3:0]}` |
 
-Outputs: `uo[0]` SDO, `uo[1]` halted, `uo[2]` rx_empty, `uo[3]` tx_full, `uo[4]` run.
+Outputs: `uo[0]` SDO, `uo[1]` lane 0 halted, `uo[2]` lane 0 rx_empty, `uo[3]` lane 0 tx_full, `uo[4]` lane 0 run,
+`uo[7:5]` rx_empty of lanes 3..1.
 
 ## Files
 
@@ -108,8 +118,9 @@ Outputs: `uo[0]` SDO, `uo[1]` halted, `uo[2]` rx_empty, `uo[3]` tx_full, `uo[4]`
 | `tb_core_can` | against a CAN bus model: 30 frames (stuffing worst cases, random ID/DLC/data, one unacknowledged), de-stuffing, CRC-15, ACK slot, EOF, and every TX edge exactly on the bit grid |
 | `tb_core_ws2812` | `firmware/ws2812.s` assembled for 10 MHz and 60 MHz: an LED-strip model checks every pulse width and bit period to the clock and the decoded colours (2 frames each) |
 | `tb_top` | end to end through the host SPI port: I2C (write, repeated START, read ACK/NACK, wrong address), 16 random I2C writes, UART firmware swap, 32 random UART bytes, and 7 concurrent assertions on the core and host port every cycle |
+| `tb_lanes` | the four lanes through the pins: SPI, I2C (slave stretching the clock), UART and WS2812 at the same time on their own pins via offsets and the owner map; on-chip loopback self-test; a bridge lane 0 -> 1 -> 2 through a link without the host; a lockstep differential pair complementary on every clock |
 | `tb_icarus` | the RTL compiled as plain Verilog-2005 in Icarus (the CI simulator): status byte, a small program, the UART firmware |
-| `test/test.py` | cocotb, only through the chip's pins: smoke test, UART TX (10 bytes), UART RX (9 frames + a dropped framing error), JTAG (IDCODE, IR capture, BYPASS against a Python TAP), CAN (4 frames against a bit-exact stuffed + CRC-15 reference, every edge on the bit grid, ACK and no-ACK, frames encoded by `emu_host.py`), WS2812 (pulse widths, bit periods, colours), and the toolchain checks. Every test loads its firmware by assembling `firmware/*.s` |
+| `test/test.py` | cocotb, only through the chip's pins: smoke test, UART TX (10 bytes), UART RX (9 frames + a dropped framing error), JTAG (IDCODE, IR capture, BYPASS against a Python TAP), CAN (4 frames against a bit-exact stuffed + CRC-15 reference, every edge on the bit grid, ACK and no-ACK, frames encoded by `emu_host.py`), WS2812 (pulse widths, bit periods, colours), four lanes (loopback self-test, bridge, differential pair), and the toolchain checks. Every test loads its firmware by assembling `firmware/*.s` |
 
 Run everything (Windows, Vivado xsim + Icarus, from `dv/`):
 
@@ -126,8 +137,8 @@ The firmware is also checked on gates, in two ways:
 
 | Flow | Netlist | Tests | Result |
 |---|---|---|---|
-| `bash dv/synth_gl.sh` (WSL), then `.\run_all.ps1 -Gates` | Yosys, mapped to IHP SG13CMOS5L cells (models built from the liberty file) | all 12 core and top testbenches: every firmware with its full protocol model | all pass |
-| GitHub `gl_test` (`make GATES=yes` in `test/`) | the routed netlist from the `gds` job, official IHP cell models | the 7 cocotb tests | pass in CI |
+| `bash dv/synth_gl.sh` (WSL), then `.\run_all.ps1 -Gates` | Yosys, mapped to IHP SG13CMOS5L cells (models built from the liberty file) | all 13 core and top testbenches: every firmware with its full protocol model, and the four-lane test | all pass |
+| GitHub `gl_test` (`make GATES=yes` in `test/`) | the routed netlist from the `gds` job, official IHP cell models | the 8 cocotb tests | pass locally on the Yosys netlist |
 
 Under `GL` the testbenches skip what only exists in RTL: the 7 assertions in `tb_top` that probe core
 internals and the `pc` check in `tb_core_jmp` (its pin and halt checks stay). A netlist has no parameters,
@@ -144,18 +155,25 @@ on first run). It uses Yosys's built-in Verilog reader, like the Tiny Tapeout fl
 
 | Metric | Value |
 |---|---|
-| Cells | 9,625 |
-| Cell area | 191,069 um^2, about 19% of the nominal 8x4 area (32 tiles of 202 x 155 um, about 1.0 mm^2) |
-| Flip-flops | 2,341 (60% of the area; 2,048 of them are the program memory) |
+| Cells | 28,089 |
+| Cell area | 575,778 um^2 after synthesis, 47.0% of the 8x4 die (1724 x 711 um = 1.225 mm^2) |
+| Flip-flops | 6,911: 5,120 program memory (128 + 3 x 64 words), 1,024 in the eight 16-byte FIFOs, 767 registers |
+| After place-and-route (CI, 8x4) | not yet measured for the four-lane design |
 
-The 64-word v1 and the 128-word v2 with the CRC unit both passed the full GitHub flow: `gds` (place-and-route
-and timing at 10 MHz), `precheck`, `gl_test` and `test`. Its 3D layout: https://sreeharshams.github.io/tt-protocol-emulator
+The single-lane design (9,625 cells after synthesis) routed at 20.0% utilisation, so 80% of the die was fill. The
+four lanes use much more of that space: an estimated 60% after clock-tree and hold buffers, still to be confirmed
+by the CI build (placement density target 70% in `src/config.json`).
+
+The 64-word v1, the 128-word v2 with the CRC unit and the single-lane 8x4 build all passed the full GitHub flow:
+`gds` (place-and-route and timing at 10 MHz), `precheck`, `gl_test` and `test`. 3D layout of the latest build on
+the main branch: https://sreeharshams.github.io/tt-protocol-emulator
 
 ## What is still needed before submission
 
 1. Fill in the author's part of "How AI tools were used" in `docs/WRITEUP.md`.
-2. Submit the repository link through the competition form (it opens closer to 18 Jan 2027).
-3. Optional: functional coverage, formal checks, a demo on the Tiny Tapeout board.
+2. Check the four-lane layout in CI (place-and-route at about 60% utilisation) before it goes to the main branch.
+3. Submit the repository link through the competition form (it opens closer to 18 Jan 2027).
+4. Optional: functional coverage, formal checks, a demo on the Tiny Tapeout board.
 
 ## Known limits
 
